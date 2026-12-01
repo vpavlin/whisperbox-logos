@@ -12,3 +12,5 @@ an ADOPTED node so two modules on one node don't take turns restarting it.
 Used by whisperbox_core's direct transport (ADR 0021): delivery_module without loam_core, on the same
 wire as loam_core and the Loam phones. Don't edit here: change it upstream (with the shared vectors in
 core/test/delivery_vectors.json), then copy both files again and update this commit.
+
+**Local change (whisperbox_core 1.2.0, 2026-12-01):** the logos.test `entryNodes` replaced by the 12 addresses after the fleet key rotation of 2026-11-27 (same as morpheus_bridge_core 0.2.0). Port upstream.
