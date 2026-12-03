@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.1 desktop core, 1.1.7 respond (unreleased)
+
+- **A form opened from a file accepts a co-owner's receipt** with the creator off: exported files carry the co-owner grants (ADR 0023).
+  Export the form again to get them. Older versions open the new files too.
+- `whisperbox.respond` takes a form file and a link together: the file first, the link if the file is refused.
 
 - After a restart of a node without peers, the node comes back: delivery 0.4 refuses a start while it is still stopping, which
   1.2.0 and 1.3.0 treated as a fatal error. Retired logos.test entry nodes are ignored. (From loam-basecamp b46fdc3.)

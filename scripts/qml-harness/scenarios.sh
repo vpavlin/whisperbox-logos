@@ -39,6 +39,17 @@ LEGACY_B=$(fid respondent "Legacy"); LUNCH_B=$(fid respondent "Lunch poll")
 run creator-detail   creator   "{\"selectedId\":\"$LUNCH_A\"}"
 
 # intents (docs/adr/0031): an app (Basecamp Voice) asks; the view answers with logos.respond
+# the respond module's intent (ADR 0023): the file first, the link only if the file is refused
+L='whisperbox://form?id=form-aaaaaaaa'; STUDIO=$QML; QML="$HDIR/../../module-respond/qml/Main.qml"
+WB_INTENT='whisperbox.respond;{"form":"{file}","link":"'$L'"}' run respond-both respondent "{}"
+expect 'importFormFile argc=1 args=\{file\}' "form and link: the file is opened"
+deny 'CALL whisperbox_core importForm ' "  the link isn't needed"
+WB_INTENT='whisperbox.respond;{"form":"refused","link":"'$L'"}' run respond-fallback respondent "{}"
+expect 'CALL whisperbox_core importForm argc=1 args=whisperbox://form' "a refused file: the link opens the form"
+deny '^RESPOND' "  no error to the app"
+WB_INTENT='whisperbox.respond;{"form":"refused"}' run respond-refused respondent "{}"
+expect "^RESPOND .* 0 .*isn't a WhisperBox form file" "a refused file and no link: the app is told why"
+QML=$STUDIO
 WB_INTENT='whisperbox.forms.list;{}' run intent-list creator "{}"
 expect '^RESPOND req-h1 1 .*"forms":\[.*"title":"Lunch poll"' "forms.list answers with my forms"
 WB_INTENT='whisperbox.forms.summary;{"form":"lunch"}' run intent-summary creator "{}"

@@ -152,10 +152,12 @@ Item {
         return id;
     }
     // a form file another app shipped (ADR 0023): the core checks every signature before using it
-    function openFile(text, requestId) {
+    // If a link came along too, it opens the form when the file is refused.
+    function openFile(text, requestId, link) {
         callVia("importFormFile", [String(text || "")], function (raw) {
             var r = parse(raw);
             if (!r || !r.ok) {
+                if (link && raw !== "") { root.openLink(link, requestId); return; }
                 var err = r && r.error ? r.error : "couldn't open the form file";
                 toast(err);
                 if (requestId) logos.respond(requestId, false, ({}), err);
@@ -192,7 +194,7 @@ Item {
         // Basecamp intents (stock 0.3.2): another app asks us to open a form
         function onIntentRequested(requestId, intent, params, requesterName) {
             if (intent !== "whisperbox.respond") return;
-            if (params && params.form) root.openFile(typeof params.form === "string" ? params.form : JSON.stringify(params.form), requestId);
+            if (params && params.form) root.openFile(typeof params.form === "string" ? params.form : JSON.stringify(params.form), requestId, params.link ? String(params.link) : "");
             else root.openLink(params && params.link ? String(params.link) : "", requestId);
         }
         function onModuleEventReceived(module, event, data) {

@@ -120,6 +120,11 @@ public:
             return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
         }
         if (method == "exportCsv") return "{\"ok\":true,\"csv\":\"respondent,q1\\n0xabc,hi\"}";
+        if (method == "importFormFile" || method == "importForm") {
+            const QString a = args.isEmpty() ? QString() : args[0].toString();
+            if (a.startsWith("refused")) return "{\"ok\":false,\"error\":\"that isn't a WhisperBox form file\"}";
+            return "{\"ok\":true,\"formId\":\"form-harness1\",\"pending\":false}";
+        }
         if (method == "saveDraft") return "{\"ok\":true,\"draftId\":\"draft-harness1\"}";
         return "{\"ok\":true}";
     }

@@ -464,4 +464,5 @@ private:
     void ownRespond(const std::string& fid, const std::string& to, const whisperbox::json& msgs);
     void ownFrame(const std::string& raw, bool live);
     void ownSchedule();
+    std::set<std::string> m_fileAsk;   // opened from a file without co-owner grants (1.3.0 and older exports): ASK once
 };

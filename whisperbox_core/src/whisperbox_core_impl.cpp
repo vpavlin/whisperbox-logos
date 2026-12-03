@@ -2098,13 +2098,13 @@ void WhisperboxCoreImpl::wireSchedule() {
         // held - unless it is someone else's form under that id and the link names another creator (W2-7)
         const auto pin = m_pinned.find(fid);
         const bool have = st["forms"].contains(fid) && (pin == m_pinned.end() || pin->second.empty() || lc(st["forms"][fid].value("creator", "")) == lc(pin->second));
-        if (have) { m_askCount.erase(fid); continue; }
+        if (have && !m_fileAsk.count(fid)) { m_askCount.erase(fid); continue; }
         // jittered (anoncomms: fixed gaps pinned the link-open time): 10-30 s, then 10, 20, 60 min +/-30%
         auto rnd = [] { unsigned char rb[2] = {0, 0}; RAND_bytes(rb, 2); return ((rb[0] << 8) | rb[1]) / 65535.0; };
         if (!m_askSentMs.count(fid)) { m_askSentMs[fid] = now; m_askNextMs[fid] = now + (long long)(minute / 6 + (minute / 3) * rnd()); }
         const int n = m_askCount[fid];
         if (n >= 26 || now < m_askNextMs[fid]) continue;
-        m_askSentMs[fid] = now; m_askCount[fid] = n + 1;
+        m_askSentMs[fid] = now; m_askCount[fid] = n + 1; m_fileAsk.erase(fid);
         m_askNextMs[fid] = now + (long long)((n == 0 ? 10 : n == 1 ? 20 : 60) * minute * (0.7 + 0.6 * rnd()));
         askBuckets.insert(formTopic(fid));
     }
@@ -3987,7 +3987,9 @@ std::string WhisperboxCoreImpl::importForm(std::string defJson) try {
 }
 
 // ── form files (ADR 0023) ─────────────────────────────────────────────────────────
-// {"whisperbox":"form","v":1,"formId","creator","title","link","events":[form.publish, form.update...]}
+// {"whisperbox":"form","v":1,"formId","creator","title","link","events":[form.publish, form.update...],"grants":[form.coowner...]}
+// The grants (since 1.3.1) make a co-owner's receipt count with the creator off; they are apart from "events"
+// because older versions refuse a file with any other event there, and ignore this key.
 // Only the creator's signed events: public anyway, no keys. Another app ships it and hands it to the
 // whisperbox.respond intent, so the form needn't be found on the network.
 std::string WhisperboxCoreImpl::exportForm(std::string formId) try {
@@ -3998,17 +4000,19 @@ std::string WhisperboxCoreImpl::exportForm(std::string formId) try {
     if (!state["forms"].contains(formId)) { out["ok"] = false; out["error"] = "unknown form"; return out.dump(); }
     const auto& f = state["forms"][formId];
     const std::string creator = f["creator"].get<std::string>();
-    json events = json::array();
+    json events = json::array(), grants = json::array();
     for (const auto& e : m_log) {
         const std::string t = e.value("type", "");
         if (t == FORM_PUBLISH && e.value("id", "") == "form:" + formId && e.contains("payload") && lc(e["payload"].value("creator", "")) == creator)
             events.insert(events.begin(), e);
         else if (t == whisperbox::FORM_UPDATE && e.contains("payload") && lc(e["payload"].value("formId", "")) == formId && lc(e["payload"].value("author", "")) == creator)
             events.push_back(e);
+        else if (t == whisperbox::FORM_COOWNER && e.contains("payload") && lc(e["payload"].value("formId", "")) == formId && lc(e["payload"].value("author", "")) == creator)
+            grants.push_back(e);
     }
     if (events.empty() || events[0].value("type", "") != FORM_PUBLISH) { out["ok"] = false; out["error"] = "this device doesn't hold the form's signed definition yet"; return out.dump(); }
     json file = {{"whisperbox", "form"}, {"v", 1}, {"formId", formId}, {"creator", creator}, {"title", f.value("title", "")},
-                 {"link", "whisperbox://form?id=" + formId + "&by=" + creator}, {"events", events}};
+                 {"link", "whisperbox://form?id=" + formId + "&by=" + creator}, {"events", events}, {"grants", grants}};
     const std::string text = file.dump(2);
     // saved where people look for downloads; the text is returned too (copy / embed)
     std::string dir = realHome().empty() ? m_dataDir : realHome() + "/Downloads";
@@ -4045,11 +4049,20 @@ std::string WhisperboxCoreImpl::importFormFile(std::string fileJson) try {
         if (!whisperbox::wellFormedEvent(e) || e.dump().size() > whisperbox::kMaxWireEventBytes || e.value("type", "") != whisperbox::FORM_UPDATE || lc(e["payload"].value("formId", "")) != formId
             || lc(e["payload"].value("author", "")) != creator || !whisperbox::verifyEventJson(e)) { out["ok"] = false; out["error"] = "this file carries something other than its creator's form - refusing it"; return out.dump(); }
     }
+    const bool hasGrants = file.contains("grants");
+    const json grants = hasGrants ? file["grants"] : json::array();
+    if (!grants.is_array() || grants.size() > 64) { out["ok"] = false; out["error"] = "the form in this file is malformed"; return out.dump(); }
+    for (const json& e : grants)
+        if (!whisperbox::wellFormedEvent(e) || e.dump().size() > whisperbox::kMaxWireEventBytes || e.value("type", "") != whisperbox::FORM_COOWNER || lc(e["payload"].value("formId", "")) != formId
+            || lc(e["payload"].value("author", "")) != creator || !whisperbox::verifyEventJson(e)) { out["ok"] = false; out["error"] = "this file carries something other than its creator's form - refusing it"; return out.dump(); }
+    const bool before = foldedState()["forms"].contains(formId);
     // pin + watch first (refuses a file whose creator differs from a link opened before)
     json r = json::parse(importForm("whisperbox://form?id=" + formId + "&by=" + creator));
     if (!r.value("ok", false)) return r.dump();
     // then every event through the network's admission path (shape, budget, signature, caps)
     for (const auto& e : file["events"]) ingestEnvelopeText(whisperbox::b64encode(json({{"v", 1}, {"type", "EVENT"}, {"event", e}}).dump()), false, 0);
+    for (const auto& e : grants) ingestEnvelopeText(whisperbox::b64encode(json({{"v", 1}, {"type", "EVENT"}, {"event", e}}).dump()), false, 0);
+    if (!hasGrants && !before) { m_fileAsk.insert(formId); m_askSentMs.erase(formId); m_askCount.erase(formId); }   // as a link would
     flushLog();
     OrderedJson state = foldedState();
     const bool have = state["forms"].contains(formId) && state["forms"][formId].value("creator", "") == creator;

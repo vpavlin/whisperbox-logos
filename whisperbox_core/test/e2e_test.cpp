@@ -303,8 +303,37 @@ static void ownerSync() {
         CHECK(M->call(M->core->importFormFile(file)).value("ok", false) && foldOf(*M)["forms"].contains(fa), "form file: it opens at once with nobody online");
         H->start(); up(*H); pump(1500); bus.store.clear(); H->core->m_askAnsweredMs.clear(); H->core->m_askSends.clear();
         CHECK(M->call(M->core->submitResponse(fa, json::array({{{"questionId", "q1"}, {"value", true}}}).dump())).value("ok", false) && waitUntil([&] { return responsesOf(*H, fa).size() == 2; }, 15000), "file: the hub gets the answer");
-        // known gap (ADR 0023): the hub's receipt doesn't count here until the creator's co-owner grant arrives
-        pump(6000); CHECK(!formOf(*M, fa).value("myConfirmed", false), "file: KNOWN GAP, the hub's receipt doesn't count without the grant");
+        CHECK(waitUntil([&] { return formOf(*M, fa).value("myConfirmed", false); }, 30000), "file: the hub's receipt counts with the creator off (the file carries the co-owner grant)");
+        CHECK(M->core->m_askCount.empty(), "...and the file cost no ASK");
+        // a file from 1.3.0 or older: no grants in it, so the network is asked once, as a link does
+        json oldF = json::parse(file); oldF.erase("grants");
+        auto O = mkPeer("own-oldfile"); up(*O); bus.store.clear(); H->core->m_askAnsweredMs.clear(); H->core->m_askSends.clear();
+        CHECK(O->call(O->core->importFormFile(oldF.dump())).value("ok", false) && O->call(O->core->submitResponse(fa, json::array({{{"questionId", "q1"}, {"value", true}}}).dump())).value("ok", false), "older file: opens, answered");
+        CHECK(waitUntil([&] { return formOf(*O, fa).value("myConfirmed", false); }, 110000), "older file: the hub's receipt counts after the grant and the next re-send (10 min)");
+        // grants are checked like everything else in the file
+        {
+            auto X = mkPeer("own-badgrant"); X->node->online = false;
+            json g1 = json::parse(file); g1["grants"][0]["payload"]["owner"] = X->snap()["identity"]["address"];
+            CHECK(!X->call(X->core->importFormFile(g1.dump())).value("ok", true), "a forged grant: the file is refused");
+            json g2 = json::parse(file); g2["grants"].push_back(g2["events"][0]);
+            CHECK(!X->call(X->core->importFormFile(g2.dump())).value("ok", true), "something else among the grants: refused");
+            json g3 = json::parse(file); g3["grants"] = "x";
+            CHECK(!X->call(X->core->importFormFile(g3.dump())).value("ok", true), "grants that aren't a list: refused");
+            X->stop();
+        }
+        // an edited form: the new export opens as version 2, also where the first file was opened before
+        A->start(); up(*A);
+        json def = {{"title", "Only the hub"}, {"questions", q}, {"thankYou", "Thank you!"}};
+        CHECK(A->call(A->core->updateForm(fa, def.dump())).value("ok", false), "the creator fixes the thank-you text");
+        const std::string file2 = A->call(A->core->exportForm(fa)).value("file", "");
+        A->stop(); H->stop(); bus.store.clear();
+        { json j2 = json::parse(file2); CHECK(j2["events"].size() == 2 && j2["grants"].size() == 1, "the new file: publish, update, grant"); }
+        auto E1 = mkPeer("own-v2"), E2 = mkPeer("own-v1v2"); E1->node->online = false; E2->node->online = false;
+        CHECK(E1->call(E1->core->importFormFile(file2)).value("ok", false) && formOf(*E1, fa).value("thankYou", "") == "Thank you!" && formOf(*E1, fa).value("canRespond", false), "version 2 opens offline with the new text");
+        CHECK(E2->call(E2->core->importFormFile(file)).value("ok", false) && formOf(*E2, fa).value("thankYou", "") != "Thank you!", "version 1 opened first");
+        CHECK(E2->call(E2->core->importFormFile(file2)).value("ok", false) && formOf(*E2, fa).value("thankYou", "") == "Thank you!", "...then version 2 replaces it");
+        CHECK(E2->call(E2->core->importFormFile(file)).value("ok", false) && formOf(*E2, fa).value("thankYou", "") == "Thank you!", "...and the old file doesn't bring the old text back");
+        E1->stop(); E2->stop(); O->stop();
         N->stop(); M->stop();
     }
     H->stop(); A->stop();

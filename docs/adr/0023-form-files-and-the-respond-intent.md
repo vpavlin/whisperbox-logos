@@ -39,10 +39,18 @@ a provider when none is installed.
 Answers as files (outside Basecamp, no Logos node) and a JS embed kit for non-Basecamp apps: the same
 file format would carry them; build when someone needs them.
 
-## Known gap (2026-12-03): a form file doesn't name the co-owners
+## Update 2026-12-03 (core 1.3.1, respond 1.1.7): the file names the co-owners
 
-The file carries the creator's publish and updates, not the co-owner grants. If only a co-owner (a headless hub) is online, the answer
-reaches it, but the respondent doesn't accept its receipt, shows the answer as unconfirmed and keeps re-sending it, until a copy of the
-grant arrives (the creator's re-publish, Store). Opening by link doesn't have the gap: the hub serves the form with its grants. Until it
-is fixed, **ship the link when a hub takes the answers**. Adding the grants to the file isn't a free fix: versions up to 1.3.0 refuse a
-file with any other event type.
+**Why:** with only a co-owner (a headless hub) online, a form opened from a file took the answer to the hub, but the respondent didn't
+accept the hub's receipt: nothing told it the hub is a co-owner.
+
+- **The file has a `grants` list:** the creator's signed `form.coowner` events. They are already public on the network; the sealed key in
+  them opens only for that co-owner. Same checks as the rest: anything else in it, or a bad signature, and the whole file is refused.
+- **A separate key, still `v: 1`:** versions up to 1.3.0 refuse any other event in `events`, but ignore extra keys. New files open there
+  (without the grants).
+- **A file without `grants`** (exported by 1.3.0 or older), opened for the first time: the core asks the form's bucket once, as a link
+  does. A receipt sent before the grant arrives counts after the answer's next re-send (10 min). The phone client doesn't ask.
+- **`whisperbox.respond` takes `form` and `link` together:** the file is used; the link only if the file is refused.
+- **Edited forms:** the file carries publish + updates, so a new export opens as the new version, also over an older file. The file is a
+  snapshot: edits and co-owners added after the export reach a respondent only over the network, so export again after changing them.
+- **Phone client bug fixed on the way:** it read only the first event of a file, so an edited form opened there as version 1.
