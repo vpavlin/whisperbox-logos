@@ -1,6 +1,6 @@
 # 0032 - Owners of a form sync with each other
 
-Status: **accepted** for the desktop core, 2026-12-03 (branch `feat/owner-sync`). The phone doesn't have it yet.
+Status: **accepted** for the desktop core, 2026-12-03 (whisperbox_core 1.3.0). The phone doesn't have it yet.
 
 ## Context
 
