@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 desktop core, 1.2.0 studio, 1.2.0 respond (unreleased)
+## 1.4.0 desktop core, 1.2.0 studio, 1.2.0 respond (2026-12-03, LAN repo)
 
 - **Mark an answer as processed** (ADR 0033): it leaves the open answers and is kept under "Processed", from where it can be moved back.
   Only on this device; respondents learn nothing. An answer edited afterwards is open again.
