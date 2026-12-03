@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.1 desktop core, 1.1.7 respond (unreleased)
+## 1.3.1 desktop core, 1.1.7 respond (2026-12-03, LAN repo)
 
 - **A form opened from a file accepts a co-owner's receipt** with the creator off: exported files carry the co-owner grants (ADR 0023).
   Export the form again to get them. Older versions open the new files too.
