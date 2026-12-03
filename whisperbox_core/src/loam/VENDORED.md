@@ -14,3 +14,9 @@ wire as loam_core and the Loam phones. Don't edit here: change it upstream (with
 core/test/delivery_vectors.json), then copy both files again and update this commit.
 
 **Local change (whisperbox_core 1.2.0, 2026-12-01):** the logos.test `entryNodes` replaced by the 12 addresses after the fleet key rotation of 2026-11-27 (same as morpheus_bridge_core 0.2.0). Port upstream.
+
+**Local change (2026-12-03, for the release after 1.3.0):** the fix from loam-basecamp b46fdc3 (branch fix/restart-after-stop), only
+that commit's changes: delivery_module 0.4 answers stop() before the node has stopped and refuses a start until then, so the transport
+tries again every 2 s for up to 3 min; entry nodes with the fleet's retired keys are ignored.
+Don't copy the whole upstream header: it also has `rln = true` as the default (WhisperBox passes false in its own call), 6 entry nodes
+instead of 12, and 90 s instead of 30 s before starting an adopted node.

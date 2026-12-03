@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- After a restart of a node without peers, the node comes back: delivery 0.4 refuses a start while it is still stopping, which
+  1.2.0 and 1.3.0 treated as a fatal error. Retired logos.test entry nodes are ignored. (From loam-basecamp b46fdc3.)
+
 ## 1.3.0 desktop core (2026-12-03): owners sync, catch-up fixed
 
 - **Owners of a form sync with each other** (ADR 0032): a creator, co-owners and a headless hub agree on answers,
