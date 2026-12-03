@@ -22,7 +22,7 @@ ColumnLayout {
     // host: act(method, args, okMsg, cb), callVia(method, args, cb), busy(method), toast(msg)
     property var host: null
     // an answer was sealed and sent (the respond module tells the app that asked, ADR 0023)
-    signal sent(string formId)
+    signal sent(string formId, bool edited)
     // the form takes several answers per person (ADR 0022)
     readonly property bool multi: !!(fr.form && fr.form.maxPerRespondent !== undefined && fr.form.maxPerRespondent !== 1)
 
@@ -49,6 +49,15 @@ ColumnLayout {
     property var answers: ({})
     property bool editing: false        // editing an already-sent answer
     property bool showErrors: false
+    // Several answers per person: after sending, and when coming back, the form says what was sent; the
+    // questions come back with "Send another answer". An emptied form looked as if nothing had been sent.
+    property bool another: false        // writing the next answer
+    property bool justSent: false       // sent here, the core's snapshot may not say so yet
+    readonly property bool sentView: !!(fr.form && !fr.form.mine && !fr.preview && !fr.editing && !fr.another && fr.form.canRespond
+                                        && (fr.justSent || (fr.multi && (fr.form.myAnswerCount || 0) > 0)))
+    readonly property int sentN: fr.form ? Math.max(fr.form.myAnswerCount || 0, fr.justSent ? 1 : 0) : 0
+    readonly property int receivedN: fr.form ? Math.min(fr.form.myReceipts || 0, fr.sentN) : 0
+    function sendAnother() { fr.another = true; fr.justSent = false; }
     // a draft saved earlier was put back when the form opened (not the one autosaved while typing,
     // which used to flip this note on mid-typing and shift the form under the cursor)
     property bool draftRestored: false
@@ -69,7 +78,7 @@ ColumnLayout {
 
     // ── answering ──
     // a new form: forget what was typed for the previous one
-    function reset() { answerDraftTimer.stop(); fr.answers = ({}); fr.showErrors = false; fr.editing = false; fr.draftRestored = false; }
+    function reset() { answerDraftTimer.stop(); fr.answers = ({}); fr.showErrors = false; fr.editing = false; fr.draftRestored = false; fr.another = false; fr.justSent = false; }
     // leaving a form: save the half-filled answers now
     function flushDraft() { if (answerDraftTimer.running) { answerDraftTimer.stop(); saveAnswerDraftNow(); } }
     // cancelling a form: forget the half-filled answers here and in the core
@@ -148,8 +157,8 @@ ColumnLayout {
         answerDraftTimer.stop();   // the core drops the answer draft on submit
         var wasEditing = fr.editing;
         fr.host.act("submitResponse", [f.id, JSON.stringify(arr)], wasEditing ? "Your edited answer is sealed and sent" : "Response sealed and sent", function () {
-            fr.answers = ({}); fr.showErrors = false; fr.editing = false;
-            fr.sent(f.id);
+            fr.answers = ({}); fr.showErrors = false; fr.editing = false; fr.another = false; fr.justSent = !wasEditing;
+            fr.sent(f.id, wasEditing);
         });
     }
 
@@ -166,11 +175,30 @@ ColumnLayout {
             if (fr.multi && !f.mine) {
                 var n = f.myAnswerCount || 0, cap = f.maxPerRespondent;
                 parts.push(n ? "you've sent " + fr.plural(n, "answer", "answers") + (f.myReceipts ? " (" + f.myReceipts + " received)" : "")
-                               + (f.canRespond ? " - send another below" : "")
                              : (cap > 1 ? "you can send up to " + cap + " answers" : "you can send as many answers as you like"));
             }
             if (f.anonymous) parts.push("anonymous: you answer under a one-off identity for this form - the creator can't link it to your address");
             return parts.join("  ·  ");
+        }
+    }
+    // sent: what happened to it, and the way to send another
+    Rectangle {
+        Layout.fillWidth: true
+        visible: fr.sentView
+        implicitHeight: sentCol.implicitHeight + 36
+        radius: 14; color: fr.wbSuccessSubtle; border.color: fr.wbSuccess; border.width: 1
+        ColumnLayout {
+            id: sentCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 18; spacing: 8
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 18; font.weight: Font.Bold; color: fr.wbSuccess
+                text: "\u2713  " + (fr.sentN > 1 ? "You've sent " + fr.sentN + " answers" : "Your answer was sent") }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; visible: text.length > 0; font.pixelSize: 14; color: fr.wbText
+                text: fr.form && fr.form.thankYou ? fr.form.thankYou : "" }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 14; color: fr.receivedN >= fr.sentN ? fr.wbSuccess : fr.wbWarning
+                text: fr.receivedN >= fr.sentN ? (fr.sentN > 1 ? "The creator has received all of them." : "The creator has received it.")
+                    : fr.receivedN > 0 ? fr.receivedN + " of " + fr.sentN + " received. Waiting for the creator to receive the rest."
+                    : "Waiting for the creator's receipt. It is sent again until it arrives; nothing more to do." }
+            WbButton { visible: fr.multi; label: "Send another answer"; onClicked: fr.sendAnother() }
         }
     }
     // status banner (submitted / confirmed / closed / not allowed)
@@ -220,19 +248,21 @@ ColumnLayout {
             id: repCol; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14; spacing: 10
             Text { textFormat: Text.PlainText; text: "FROM THE CREATOR - ONLY YOU CAN READ THIS"; font.pixelSize: 10; font.weight: Font.Bold; font.letterSpacing: 0.8; color: fr.wbPrimary }
             Repeater {
-                model: fr.form && fr.form.myReplies ? fr.form.myReplies : []
+                model: fr.form && fr.form.myReplies ? fr.form.myReplies.length : 0
                 ColumnLayout {
+                    id: repA
+                    readonly property var m: (fr.form && fr.form.myReplies && fr.form.myReplies[index]) || ({})
                     Layout.fillWidth: true; spacing: 4
-                    Text { textFormat: Text.PlainText; visible: modelData.kind === "score"; text: "Your score: " + modelData.score + " / " + modelData.outOf; font.pixelSize: 18; font.weight: Font.Bold; color: fr.wbText }
-                    Text { textFormat: Text.PlainText; visible: modelData.kind === "score"; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: fr.wbTextSec
+                    Text { textFormat: Text.PlainText; visible: repA.m.kind === "score"; text: "Your score: " + repA.m.score + " / " + repA.m.outOf; font.pixelSize: 18; font.weight: Font.Bold; color: fr.wbText }
+                    Text { textFormat: Text.PlainText; visible: repA.m.kind === "score"; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12; color: fr.wbTextSec
                         text: {
-                            if (modelData.kind !== "score" || !fr.form) return "";
-                            var c = modelData.correct || {}, out = [];
+                            if (repA.m.kind !== "score" || !fr.form) return "";
+                            var c = repA.m.correct || {}, out = [];
                             for (var i = 0; i < fr.form.questions.length; i++) { var q = fr.form.questions[i]; if (q.id in c) out.push((c[q.id] ? "\u2713 " : "\u2717 ") + q.text); }
                             return out.join("\n");
                         } }
-                    Text { textFormat: Text.PlainText; visible: !!modelData.message; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: modelData.message || ""; font.pixelSize: 14; color: fr.wbText }
-                    Text { textFormat: Text.PlainText; text: modelData.at ? fr.fmtTime(modelData.at) : ""; font.pixelSize: 10; color: fr.wbTextTert }
+                    CopyText { visible: text !== ""; Layout.fillWidth: true; host: fr.host; text: repA.m.message || "" }
+                    Text { textFormat: Text.PlainText; text: repA.m.at ? fr.fmtTime(repA.m.at) : ""; font.pixelSize: 10; color: fr.wbTextTert }
                 }
             }
         }
@@ -260,21 +290,21 @@ ColumnLayout {
             font.pixelSize: 12; color: fr.wbTextTert
         }
         Repeater {
-            model: (fr.form && fr.form.myAnswers) ? fr.form.questions : []
+            model: (fr.form && fr.form.myAnswers) ? fr.form.questions.length : 0   // a count: the poll must not rebuild it under a text selection
             ColumnLayout {
+                readonly property var mq: (fr.form && fr.form.questions[index]) || ({ id: "", type: "text", text: "" })
                 Layout.fillWidth: true
                 spacing: 2
                 property var v: {
-                    var a = fr.form.myAnswers.answers || [];
-                    for (var i = 0; i < a.length; i++) if (a[i].questionId === modelData.id) return a[i].value;
+                    var a = (fr.form && fr.form.myAnswers && fr.form.myAnswers.answers) || [];
+                    for (var i = 0; i < a.length; i++) if (a[i].questionId === mq.id) return a[i].value;
                     return null;
                 }
                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap
-                    text: modelData.text; font.pixelSize: 12; color: fr.wbTextTert }
-                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap
-                    property string t: fr.answerText(modelData, parent.v)
-                    text: t.length ? t : "(no answer)"
-                    font.pixelSize: 14; color: t.length ? fr.wbText : fr.wbTextTert }
+                    text: parent.mq.text; font.pixelSize: 12; color: fr.wbTextTert }
+                CopyText { Layout.fillWidth: true; host: fr.host
+                    text: fr.answerText(parent.mq, parent.v); shown: text.length ? text : "(no answer)"
+                    color: text.length ? fr.wbText : fr.wbTextTert }
             }
         }
         Text { textFormat: Text.PlainText
@@ -288,7 +318,7 @@ ColumnLayout {
     // progress (longer forms)
     ColumnLayout {
         Layout.fillWidth: true
-        visible: !!(fr.form && fr.form.canRespond) && fr.progress.n >= 4
+        visible: !!(fr.form && fr.form.canRespond) && !fr.sentView && fr.progress.n >= 4
         spacing: 4
         Text { textFormat: Text.PlainText; text: fr.progress.done + " of " + fr.progress.n + " answered"; font.pixelSize: 11; color: fr.wbTextTert }
         Rectangle { Layout.fillWidth: true; implicitHeight: 4; radius: 2; color: fr.wbSurfaceRaised
@@ -296,7 +326,7 @@ ColumnLayout {
     }
 
     Repeater {
-        model: (fr.form && (fr.form.canRespond || (fr.editing && fr.form.canEdit))) ? fr.shownQuestions : []
+        model: (fr.form && !fr.sentView && (fr.form.canRespond || (fr.editing && fr.form.canEdit))) ? fr.shownQuestions : []
         ColumnLayout {
             id: qBlock
             Layout.fillWidth: true
@@ -462,7 +492,7 @@ ColumnLayout {
     }
 
     WbButton {
-        visible: !!(fr.form && (fr.form.canRespond || (fr.editing && fr.form.canEdit)))
+        visible: !!(fr.form && !fr.sentView && (fr.form.canRespond || (fr.editing && fr.form.canEdit)))
         Layout.fillWidth: true
         implicitHeight: 46
         primary: true

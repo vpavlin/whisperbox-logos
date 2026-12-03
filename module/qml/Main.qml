@@ -84,6 +84,7 @@ Item {
     property string respMode: "summary"    // summary | table | one
     property int respIndex: 0
     property string respFilter: ""
+    property bool respProcessed: false     // the answers list shows the processed ones (ADR 0033)
 
     readonly property var qTypes: [
         { t: "text", label: "Short text" }, { t: "textarea", label: "Paragraph" },
@@ -212,11 +213,16 @@ Item {
     readonly property var drafts: st.drafts || []
     readonly property var selUnconfirmed: { var n = 0; for (var i = 0; i < selResponses.length; i++) if (!selResponses[i].confirmed) n++; return n; }
     // Table/one-by-one list: the search box matches the address or any answer text.
+    // Processed answers are put away: the list shows either those or the others (a core before 1.4.0 has no marks).
+    readonly property int selProcessed: { var n = 0; for (var i = 0; i < selResponses.length; i++) if (selResponses[i].processed === true) n++; return n; }
+    readonly property bool canProcess: selResponses.length > 0 && selResponses[0].processed !== undefined
+    function openCount(fid) { var l = responsesFor(fid), n = 0; for (var i = 0; i < l.length; i++) if (l[i].processed !== true) n++; return n; }
     readonly property var respList: {
         var t = root.respFilter.trim().toLowerCase();
-        if (!t) return selResponses;
         var out = [];
         for (var i = 0; i < selResponses.length; i++) {
+            if ((selResponses[i].processed === true) !== root.respProcessed) continue;
+            if (!t) { out.push(selResponses[i]); continue; }
             var r = selResponses[i], hay = String(r.respondent || "");
             var a = r.answers || [];
             for (var k = 0; k < a.length; k++) hay += " " + answerText(questionFor(root.sel, a[k].questionId), a[k].value);
@@ -367,7 +373,7 @@ Item {
     function selectForm(id) {
         respond.flushDraft();   // save the half-filled answers of the form we're leaving
         if (root.selectedId !== id) { root.detail = ({}); respond.reset(); }
-        root.selectedId = id; root.showErrors = false; root.respIndex = 0; root.respFilter = ""; root.editing = false;
+        root.selectedId = id; root.showErrors = false; root.respIndex = 0; root.respFilter = ""; root.respProcessed = false; root.editing = false;
         Qt.callLater(root.checkSeen);
         restoreAnswerDraft();
         Qt.callLater(root.loadDetail);
@@ -407,6 +413,11 @@ Item {
         act("replyToResponse", [root.selectedId, cid, text], "Reply sent - only this person can read it", done);
     }
     function confirmResponse(addr) { act("confirmResponse", [root.selectedId, addr], "Receipt sent"); }
+    function markProcessed(r, on) {
+        if (!r || !r.answerId) return;
+        act("setProcessed", [root.selectedId, r.answerId, on ? "true" : "false"], on ? "Marked as processed - find it under Processed" : "Back among the open answers");
+    }
+    function processFirst() { markProcessed(root.respList[0], !root.respProcessed); }   // (harness)
     // one answer's receipt: by its receipt id (forms taking several answers per person, ADR 0022)
     function confirmOne(r) {
         if (r && r.confirmationId && root.sel && root.sel.maxPerRespondent !== undefined) act("confirmAnswer", [root.selectedId, r.confirmationId], "Receipt sent");
@@ -877,6 +888,7 @@ Item {
         intentFail(rid, "bad_request", "unknown intent " + intent);
     }
     function intentCreate(rid, params) {
+        if (root.showCreate && root.draftDirty) { intentFail(rid, "busy", "the user has an unsaved form open in WhisperBox; ask again after that"); return; }
         var b;
         if (params.template !== undefined && String(params.template).trim() !== "") {
             var ti = root.templateKeys[String(params.template).trim().toLowerCase()];
@@ -931,7 +943,11 @@ Item {
                 var q = qsF[i], t = normType(q.type); if (t === "section") continue;
                 var sm = summaryFor(q, rs), e = { question: q.text || "", type: t, answered: sm.answered };
                 if (sm.bars) e.results = sm.rows.map(function (x) { return { label: x.label, count: x.n, percent: x.pct }; });
-                if (sm.stat) e.stat = sm.stat;
+                // numbers: never min or max, which are single people's exact answers; an average of 5 or more
+                if (t === "number") {
+                    var ns = []; for (var m0 = 0; m0 < rs.length; m0++) { var nv = answerOf(rs[m0], q.id); if (typeof nv === "number") ns.push(nv); }
+                    if (ns.length >= 5) e.stat = "average " + Math.round(100 * ns.reduce(function (x, y) { return x + y; }, 0) / ns.length) / 100;
+                } else if (sm.stat) e.stat = sm.stat;
                 // written answers: counted here, the words themselves only with the user's OK
                 var w = [];
                 for (var j = 0; j < rs.length && w.length < 200; j++) {
@@ -942,6 +958,7 @@ Item {
                 e.written = w.length; nText += w.length; texts.push(w);
                 out.questions.push(e);
             }
+            if (params.includeText === true && nText > 0 && root.textShare) { intentFail(rid, "busy", "WhisperBox is already asking the user about written answers; ask again after that"); return; }
             if (params.includeText === true && nText > 0) { root.textShare = { rid: rid, requester: requester || "an app", title: f.title || "", count: nText, data: out, texts: texts }; return; }
             if (nText > 0) out.note = "Written answers are not included; ask with includeText to request them (WhisperBox asks the user).";
             intentReply(rid, true, out, "");
@@ -1107,7 +1124,11 @@ Item {
                                             if (modelData.kind === "i") return modelData.invite.needsLink ? "open the form's link from its creator to accept" : "invited by " + root.shortAddr(modelData.invite.from) + "  ·  read its answers, send receipts";
                                             if (!row.f) return "syncing...";
                                             var parts = [root.plural(row.f.questions.length, "question", "questions")];
-                                            if (row.f.mine) parts.push(root.plural(root.responsesFor(row.f.id).length, "response", "responses"));
+                                            if (row.f.mine || row.f.coOwner) {
+                                                var nAll = root.responsesFor(row.f.id).length, nOpen = root.openCount(row.f.id);
+                                                if (nOpen < nAll) parts = [nOpen + " of " + nAll + " open"];   // short: the row is narrow
+                                                else parts.push(root.plural(nAll, "response", "responses"));
+                                            }
                                             if (row.f.status === "closed") parts.push("closed");
                                             return parts.join("  ·  ");
                                         }
@@ -1483,27 +1504,46 @@ Item {
                             Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 13; color: root.wbTextTert
                             text: "No responses yet. Share the link - answers arrive sealed and only this device can open them."
                         }
+                        RowLayout {   // open / processed (ADR 0033)
+                            visible: root.canProcess && root.respMode !== "summary"
+                            Layout.fillWidth: true; spacing: 6
+                            Repeater {
+                                model: 2
+                                Rectangle {
+                                    property bool on: root.respProcessed === (index === 1)
+                                    implicitWidth: opT.implicitWidth + 24; implicitHeight: 28; radius: 14
+                                    color: on ? root.wbPrimarySubtle : "transparent"; border.color: on ? root.wbPrimary : root.wbBorder; border.width: 1
+                                    Text { id: opT; textFormat: Text.PlainText; anchors.centerIn: parent; font.pixelSize: 12; color: parent.on ? root.wbPrimary : root.wbTextSec
+                                        text: index === 1 ? "Processed  " + root.selProcessed : "Open  " + (root.selResponses.length - root.selProcessed) }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { root.respProcessed = index === 1; root.respIndex = 0; } }
+                                }
+                            }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 11; color: root.wbTextTert
+                                text: "Only you see these marks, on this device. The summary and the CSV count every answer." }
+                        }
                         Text { textFormat: Text.PlainText
                             visible: root.selResponses.length > 0 && root.respMode !== "summary" && root.respList.length === 0
-                            text: "Nothing matches \"" + root.respFilter + "\"."; font.pixelSize: 13; color: root.wbTextTert
+                            text: root.respFilter.trim() ? "Nothing matches \"" + root.respFilter + "\"." : root.respProcessed ? "No answer is marked as processed yet." : "All answers are processed."
+                            font.pixelSize: 13; color: root.wbTextTert
                         }
 
                         // ── SUMMARY: one card per question ──
                         Repeater {
-                            model: (root.respMode === "summary" && root.sel) ? root.sel.questions : []
+                            model: (root.respMode === "summary") ? root.selQs.length : 0   // a count: the poll must not rebuild it under a text selection
                             Rectangle {
                                 id: sumCard
+                                readonly property var mq: root.selQs[index] || ({ type: "text", text: "" })
                                 Layout.fillWidth: true
                                 implicitHeight: sumCol.implicitHeight + 28
                                 radius: 12; color: root.wbSurfaceRaised; border.color: root.wbBorderSubtle; border.width: 1
-                                property var sm: root.summaryFor(modelData)
+                                property var sm: root.summaryFor(mq)
                                 ColumnLayout {
                                     id: sumCol
                                     anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
                                     spacing: 8
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: (index + 1) + ". " + modelData.text; font.pixelSize: 14; font.weight: Font.DemiBold; color: root.wbText }
+                                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: (index + 1) + ". " + sumCard.mq.text; font.pixelSize: 14; font.weight: Font.DemiBold; color: root.wbText }
                                         Text { textFormat: Text.PlainText; text: sumCard.sm.answered + " of " + root.selResponses.length + " answered"; font.pixelSize: 11; color: root.wbTextTert }
                                     }
                                     Repeater {
@@ -1520,8 +1560,9 @@ Item {
                                         }
                                     }
                                     Repeater {
-                                        model: sumCard.sm.samples
-                                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "“" + modelData + "”"; font.pixelSize: 13; color: root.wbTextSec }
+                                        model: sumCard.sm.samples.length
+                                        CopyText { Layout.fillWidth: true; host: root; pixelSize: 13; color: root.wbTextSec
+                                            text: String(sumCard.sm.samples[index] || ""); shown: link ? text : "“" + text + "”" }
                                     }
                                     Text { textFormat: Text.PlainText; visible: !!sumCard.sm.stat; text: sumCard.sm.stat || ""; font.pixelSize: 12; color: root.wbTextSec }
                                     Text { textFormat: Text.PlainText
@@ -1551,15 +1592,17 @@ Item {
                                 }
                             }
                             Repeater {
-                                model: root.respMode === "question" ? root.byQList : []
+                                model: root.respMode === "question" ? root.byQList.length : 0
                                 Rectangle {
+                                    id: bqCard
+                                    readonly property var a: root.byQList[index] || ({ text: "", who: "" })
                                     Layout.fillWidth: true; implicitHeight: bqRow.implicitHeight + 18; radius: 10
                                     color: root.wbSurfaceRaised; border.color: root.wbBorderSubtle; border.width: 1
                                     RowLayout {
                                         id: bqRow; anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; anchors.margins: 12; spacing: 12
-                                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: modelData.text.length ? modelData.text : "(no answer)"
-                                            font.pixelSize: 13; color: modelData.text.length ? root.wbText : root.wbTextTert }
-                                        Text { textFormat: Text.PlainText; text: modelData.who; font.pixelSize: 11; font.family: "monospace"; color: root.wbTextTert }
+                                        CopyText { Layout.fillWidth: true; host: root; pixelSize: 13; text: bqCard.a.text; shown: text.length ? text : "(no answer)"
+                                            color: text.length ? root.wbText : root.wbTextTert }
+                                        Text { textFormat: Text.PlainText; text: bqCard.a.who; font.pixelSize: 11; font.family: "monospace"; color: root.wbTextTert }
                                     }
                                 }
                             }
@@ -1702,18 +1745,23 @@ Item {
                                             Badge { visible: !!(oneNav.r && oneNav.r.edits > 0); label: "edited"; fg: root.wbAccent; bg: root.wbWarningSubtle }
                                             Badge { visible: !!(oneNav.r && oneNav.r.confirmed); label: "Receipt sent" }
                                             WbButton { visible: !!(oneNav.r && !oneNav.r.confirmed); implicitHeight: 28; label: "Send receipt"; onClicked: root.confirmOne(oneNav.r) }
+                                            WbButton { visible: !!(oneNav.r && oneNav.r.answerId); implicitHeight: 28; primary: !root.respProcessed; active: !root.busy("setProcessed")
+                                                label: root.respProcessed ? "Move back to open" : "\u2713  Mark as processed"
+                                                onClicked: { root.markProcessed(oneNav.r, !root.respProcessed); oneNav.forceActiveFocus(); } }
                                         }
                                         Repeater {
-                                            model: root.sel ? root.sel.questions : []
+                                            model: root.selQs.length
                                             ColumnLayout {
+                                                id: oneA
+                                                readonly property var mq: root.selQs[index] || ({ id: "", type: "text", text: "" })
                                                 Layout.fillWidth: true
                                                 spacing: 3
-                                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: (index + 1) + ". " + modelData.text; font.pixelSize: 12; color: root.wbTextTert }
-                                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap
-                                                    property string v: root.answerText(modelData, root.answerOf(oneNav.r, modelData.id))
-                                                    property var ok: oneNav.r && oneNav.r.correct && modelData.id in oneNav.r.correct ? oneNav.r.correct[modelData.id] : null
-                                                    text: (ok === true ? "\u2713 " : ok === false ? "\u2717 " : "") + (v.length ? v : "(no answer)"); font.pixelSize: 15
-                                                    color: ok === true ? root.wbSuccess : ok === false ? root.wbError : (v.length ? root.wbText : root.wbTextTert) }
+                                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: (index + 1) + ". " + oneA.mq.text; font.pixelSize: 12; color: root.wbTextTert }
+                                                CopyText { Layout.fillWidth: true; host: root; keysTo: [oneNav]; pixelSize: 15
+                                                    property var ok: oneNav.r && oneNav.r.correct && oneA.mq.id in oneNav.r.correct ? oneNav.r.correct[oneA.mq.id] : null
+                                                    text: root.answerText(oneA.mq, root.answerOf(oneNav.r, oneA.mq.id))
+                                                    shown: (ok === true ? "\u2713 " : ok === false ? "\u2717 " : "") + (text.length ? text : "(no answer)")
+                                                    color: ok === true ? root.wbSuccess : ok === false ? root.wbError : (text.length ? root.wbText : root.wbTextTert) }
                                             }
                                         }
                                         RowLayout {   // private reply to this one answer

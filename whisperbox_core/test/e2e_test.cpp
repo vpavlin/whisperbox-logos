@@ -1013,6 +1013,19 @@ int main(int argc, char** argv) {
         CHECK(A->call(A->core->markSeen(cf)).value("seen", -1) == 2 && formOf(*A, cf).value("newResponses", -1) == 0, "markSeen clears them");
         A->stop(); A->start();
         CHECK(formOf(*A, cf).value("newResponses", -1) == 0, "seen survives a restart");
+        {   // marked as processed (ADR 0033): local, per answer, kept over a restart
+            auto detail = [&] { return A->call(A->core->formDetail(cf))["responses"]; };
+            auto open = [&] { int n = 0; for (const auto& r : detail()) if (!r.value("processed", true)) n++; return n; };
+            const std::string id0 = detail()[0].value("answerId", "");
+            CHECK(open() == 2 && !id0.empty(), "answers start as not processed");
+            CHECK(A->call(A->core->setProcessed(cf, id0, "true")).value("processed", false) && open() == 1 && detail()[0].value("processed", false), "one answer is marked as processed");
+            CHECK(A->snap()["creatorView"]["responses"][cf][0].value("processed", false), "the snapshot says so too (the sidebar's count)");
+            CHECK(!A->call(A->core->setProcessed(cf, "nope", "true")).value("ok", true), "an unknown answer is refused");
+            CHECK(!B->call(B->core->setProcessed(cf, id0, "true")).value("ok", true), "only the form's owners can mark");
+            A->stop(); A->start();
+            CHECK(open() == 1, "the mark survives a restart");
+            CHECK(A->call(A->core->setProcessed(cf, id0, "false")).value("ok", false) && open() == 2, "and can be taken back");
+        }
         CHECK(A->call(A->core->confirmAll(cf)).value("events", 0) == 1, "confirm all = ONE receipt event for both");
         CHECK(waitUntil([&] { return formOf(*B, cf).value("myConfirmed", false) && formOf(*C, cf).value("myConfirmed", false); }, 3000), "both respondents see their receipt");
         CHECK(formOf(*G, cf)["confirmations"].size() == 2, "anyone can count responses from receipts (show-count)");

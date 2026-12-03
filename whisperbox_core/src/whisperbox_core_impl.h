@@ -81,6 +81,8 @@ public:
     std::string leaveCoOwner(std::string formId);
     std::string replyToResponse(std::string formId, std::string confirmationId, std::string message);
     std::string sendScores(std::string formId);
+    // Local bookkeeping: an answer I have dealt with ("true") or not ("false"). Never sent anywhere (ADR 0033).
+    std::string setProcessed(std::string formId, std::string confirmationId, std::string on);
     std::string importIdentity(std::string privHex);
     // Unlock a passphrase-protected identity (until then: no signing, sending or decrypting)
     std::string unlock(std::string passphrase);
@@ -464,5 +466,9 @@ private:
     void ownRespond(const std::string& fid, const std::string& to, const whisperbox::json& msgs);
     void ownFrame(const std::string& raw, bool live);
     void ownSchedule();
+    // answers marked as processed: form id -> receipt id -> edits it had then (an edit re-opens it). ADR 0033
+    std::map<std::string, std::map<std::string, long long>> m_processed;
+    void saveProcessed();
+    bool isProcessed(const std::string& fid, const std::string& cid, const whisperbox::json& r) const;
     std::set<std::string> m_fileAsk;   // opened from a file without co-owner grants (1.3.0 and older exports): ASK once
 };

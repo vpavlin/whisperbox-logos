@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0 desktop core, 1.2.0 studio, 1.2.0 respond (unreleased)
+
+- **Mark an answer as processed** (ADR 0033): it leaves the open answers and is kept under "Processed", from where it can be moved back.
+  Only on this device; respondents learn nothing. An answer edited afterwards is open again.
+- **Answers can be selected and copied.** A web link has a Copy button, and clicking it opens it if the host allows that. Basecamp 0.3 and
+  0.4 don't, so the link is copied instead.
+- **After sending, it shows.** The respond app goes back to the list with "Your answer was sent", the form's thank-you text and whether the
+  creator has received it; each form in the list has a badge (sent / received). A form that takes several answers shows the same, with
+  "Send another answer", instead of an empty form.
+- Intents: `forms.summary` no longer gives min and max of number questions; `forms.create` is refused while the user has an unsaved form
+  open; a second request for written answers no longer replaces the first one's question.
+
 ## 1.3.2 desktop core, 1.1.8 respond (2026-12-03)
 
 - The same code as core 1.3.1 and respond 1.1.7, under new version numbers: from here on packages are signed by the publisher, and an

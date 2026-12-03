@@ -696,8 +696,16 @@ void WhisperboxCoreImpl::loadPrivateFiles() {
         const std::string t = readPrivate("rcpt_outbox.json", okb);
         if (!t.empty()) { json o = whisperbox::parseLimited(t, whisperbox::kMaxJsonDepth + 2, size_t(64) << 20); if (o.is_object()) m_rcptOutbox = o; }
     } catch (...) { /* ignore */ }
-    m_myAnswers.clear(); m_drafts.clear(); m_answerDrafts.clear(); m_autoReceipts.clear(); m_draftTrash.clear();
+    m_myAnswers.clear(); m_drafts.clear(); m_answerDrafts.clear(); m_autoReceipts.clear(); m_draftTrash.clear(); m_processed.clear();
     bool ok = true;
+    try {
+        std::string t = readPrivate("processed.json", ok);
+        if (!t.empty()) {
+            json o = whisperbox::parseLimited(t, whisperbox::kMaxJsonDepth + 2, size_t(64) << 20);
+            if (o.is_object()) for (auto f = o.begin(); f != o.end(); ++f) if (f.value().is_object())
+                for (auto c = f.value().begin(); c != f.value().end(); ++c) if (c.value().is_number_integer()) m_processed[lc(f.key())][c.key()] = c.value().get<long long>();
+        }
+    } catch (...) { fprintf(stderr, "WHISPERBOX processed.json unreadable - no answer is marked as processed\n"); }
     try {
         std::string t = readPrivate("drafts.json", ok);
         if (!t.empty()) {
@@ -747,6 +755,43 @@ std::string WhisperboxCoreImpl::markSeen(std::string formId) try {
     long long n = cv["responses"].contains(formId) ? (long long)cv["responses"][formId].size() : 0;
     if (!m_seen.count(formId) || m_seen[formId] != n) { m_seen[formId] = n; saveSeen(); publishState(); }
     return json({{"ok", true}, {"formId", formId}, {"seen", n}}).dump();
+} catch (const std::exception& ex) {
+    return json({{"ok", false}, {"error", std::string("failed: ") + ex.what()}}).dump();
+}
+// Marked as processed (ADR 0033): local, like "seen", but private, since it names answers by their receipt id.
+void WhisperboxCoreImpl::saveProcessed() {
+    json o = json::object(); for (auto& f : m_processed) for (auto& c : f.second) o[f.first][c.first] = c.second;
+    writePrivate("processed.json", o.dump());
+}
+bool WhisperboxCoreImpl::isProcessed(const std::string& fid, const std::string& cid, const json& r) const {
+    auto f = m_processed.find(fid);
+    if (cid.empty() || f == m_processed.end()) return false;
+    auto c = f->second.find(cid);
+    // edited since: it needs another look
+    return c != f->second.end() && c->second == (r.contains("edits") && r["edits"].is_number_integer() ? r["edits"].get<long long>() : 0LL);
+}
+std::string WhisperboxCoreImpl::setProcessed(std::string formId, std::string confirmationId, std::string on) try {
+    std::lock_guard<std::recursive_mutex> lk(m_mtx);
+    formId = lc(trim(formId)); on = trim(on);
+    const bool enable = on == "1" || on == "true";
+    if (m_locked || !m_signId.valid) return json({{"ok", false}, {"error", "no identity"}}).dump();
+    const OrderedJson& st = foldedState();
+    if (!m_foldIds.count(formId)) return json({{"ok", false}, {"error", "unknown form"}}).dump();
+    if (st["forms"][formId]["creator"].get<std::string>() != m_signId.address && !isCoOwner(st["forms"][formId])) return json({{"ok", false}, {"error", "not the creator or a co-owner"}}).dump();
+    const OrderedJson cv = decryptView(st);
+    bool found = false; long long edits = 0;
+    if (!confirmationId.empty() && cv["responses"].contains(formId))
+        for (const auto& r : cv["responses"][formId]) {
+            const json rj = json::parse(r.dump());
+            if (confirmIdOf(rj, formId) != confirmationId) continue;
+            found = true; edits = rj.contains("edits") && rj["edits"].is_number_integer() ? rj["edits"].get<long long>() : 0; break;
+        }
+    if (!found) return json({{"ok", false}, {"error", "no decrypted answer with that receipt id"}}).dump();
+    if (enable) m_processed[formId][confirmationId] = edits;
+    else { m_processed[formId].erase(confirmationId); if (m_processed[formId].empty()) m_processed.erase(formId); }
+    saveProcessed();
+    publishState();
+    return json({{"ok", true}, {"formId", formId}, {"confirmationId", confirmationId}, {"processed", enable}}).dump();
 } catch (const std::exception& ex) {
     return json({{"ok", false}, {"error", std::string("failed: ") + ex.what()}}).dump();
 }
@@ -2428,6 +2473,7 @@ OrderedJson WhisperboxCoreImpl::buildSnapshot() {
             for (const auto& r : it.value()) {
                 json rj = json::parse(r.dump());
                 arr.push_back({{"confirmed", confs.count(confirmIdOf(rj, fid)) > 0},
+                               {"processed", isProcessed(fid, confirmIdOf(rj, fid), rj)},
                                {"verified", !(rj.contains("verified") && rj["verified"].is_boolean() && !rj["verified"].get<bool>())}});
             }
             counts[fid] = arr;
@@ -2823,6 +2869,8 @@ void WhisperboxCoreImpl::enrichResponses(const OrderedJson& state, const std::st
         if (!r.is_object()) continue;
         const std::string cid = confirmIdOf(r, formId);
         r["confirmed"] = confs.count(cid) > 0;
+        r["processed"] = isProcessed(formId, cid, r);
+        r["answerId"] = cid;   // what setProcessed takes; older answers have no receipt id of their own
         std::string rtag;   // replies by tag from the answer's secret (ADR 0027)
         if (!cid.empty() && r.contains("replyPub") && r["replyPub"].is_string()) {
             auto k = keys.find(f.value("publicKey", ""));
@@ -3729,13 +3777,13 @@ std::string WhisperboxCoreImpl::importIdentity(std::string privHex) try {
     // Everything tied to the previous identity goes: its keys and opened answers, its own answers and
     // receipts, its private replies, its "seen" counts. They used to stay, readable under the new one
     // (open-review 2026-11-01, FR-9). The files are copied to *.prev first, in case the import was a mistake.
-    for (const char* f : {"my_submissions.json", "my_answers.json", "seen.json", "drafts.json"}) {
+    for (const char* f : {"my_submissions.json", "my_answers.json", "seen.json", "drafts.json", "processed.json"}) {
         std::error_code ec;
         std::filesystem::copy_file(m_dataDir + "/" + f, m_dataDir + "/" + f + ".prev", std::filesystem::copy_options::overwrite_existing, ec);
     }
     m_formKeyCache.clear(); m_openCache.clear(); m_coKeyCache.clear(); m_quizCache.clear(); m_replyCache.clear();
-    m_mySubmissions.clear(); m_myConfirmIds.clear(); m_myAnswers.clear(); m_answerDrafts.clear(); m_autoReceipts.clear(); m_seen.clear();
-    saveMySubmissions(); saveMyAnswers(); saveDrafts(); saveSeen();
+    m_mySubmissions.clear(); m_myConfirmIds.clear(); m_myAnswers.clear(); m_answerDrafts.clear(); m_autoReceipts.clear(); m_seen.clear(); m_processed.clear();
+    saveMySubmissions(); saveMyAnswers(); saveDrafts(); saveSeen(); saveProcessed();
     saveIdentity();
     publishState();
     out["ok"] = true; out["address"] = m_signId.address;
@@ -3788,7 +3836,7 @@ std::string WhisperboxCoreImpl::setPassphrase(std::string currentPassphrase, std
     const whisperbox::Bytes oldKey = m_vaultKey;
     if (newPassphrase.empty()) { m_protected = false; m_vaultKey.clear(); m_vaultSalt.clear(); }
     else { m_protected = true; m_vaultSalt = whisperbox::vault::randomBytes(16); m_vaultKey = whisperbox::vault::passKey(newPassphrase, m_vaultSalt); }
-    saveIdentity(); saveMyAnswers(); saveDrafts(); saveOutboxNow();   // the outbox is sealed too (R9-4)
+    saveIdentity(); saveMyAnswers(); saveDrafts(); saveProcessed(); saveOutboxNow();   // the outbox is sealed too (R9-4)
     {   // identity.json.prev (an imported-over identity): re-sealed or opened like the current one
         json prev = json::parse(std::ifstream(m_dataDir + "/identity.json.prev"), nullptr, false);
         whisperbox::Bytes ppriv;

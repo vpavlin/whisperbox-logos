@@ -4,7 +4,7 @@
 # module/ is the source. `--check` fails if a copy differs (scripts/test.sh runs it). ADR 0021.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-FILES="FormRespond.qml WbAnswers.js WbPalette.js WbButton.qml InputBox.qml SectionLabel.qml LockIcon.qml"
+FILES="FormRespond.qml WbAnswers.js WbPalette.js WbButton.qml InputBox.qml SectionLabel.qml LockIcon.qml CopyText.qml"
 bad=0
 for f in $FILES; do
   if [ "${1:-}" = "--check" ]; then

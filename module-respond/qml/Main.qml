@@ -34,7 +34,7 @@ Item {
             if (seen[id] || hidden.indexOf(id) >= 0) continue;
             seen[id] = true;
             var f = forms[id] || null;
-            out.push({ id: id, title: f && f.title ? f.title : "", status: root.listStatus(f), at: f ? (f.createdAt || 0) : 0 });
+            out.push({ id: id, title: f && f.title ? f.title : "", status: root.listStatus(f), state: root.sendState(f), at: f ? (f.createdAt || 0) : 0 });
         }
         out.sort(function (a, b) { return (a.at === 0) - (b.at === 0) || b.at - a.at; });
         return out;
@@ -43,13 +43,37 @@ Item {
         if (!f) return "Waiting for the form to arrive from its creator";
         if (f.mine) return "Your own form";
         if (f.maxPerRespondent !== undefined && f.maxPerRespondent !== 1 && f.mySubmitted)   // several answers (ADR 0022)
-            return "Sent " + (f.myAnswerCount || 1) + (f.myAnswerCount === 1 ? " answer" : " answers") + (f.myReceipts ? " - " + f.myReceipts + " received" : "")
-                 + (f.canRespond ? " - you can send another" : "");
-        if (f.mySubmitted) return f.myConfirmed ? "Answered - received by the creator" : "Answered - waiting for a receipt";
+            return f.canRespond ? "You can send another answer" : "";
+        if (f.mySubmitted) return f.myConfirmed ? "The creator has your answers" : "Your answers are sealed and on their way";
         if (f.status === "closed") return "Closed";
         if (f.hasAnswerDraft) return "Not sent yet - answers saved";
         return f.canRespond ? "Not answered yet" : "";
     }
+    // how it stands with my answers: "" (none) | sent | received, and the words for the list's badge
+    function sendState(f) {
+        if (!f || f.mine || !f.mySubmitted) return ({ s: "", t: "" });
+        if (f.maxPerRespondent !== undefined && f.maxPerRespondent !== 1) {
+            var n = f.myAnswerCount || 1, r = Math.min(f.myReceipts || 0, n);
+            return r >= n ? ({ s: "received", t: n > 1 ? "\u2713 " + n + " received" : "\u2713 Received" })
+                          : ({ s: "sent", t: r ? r + " of " + n + " received" : n > 1 ? n + " sent, awaiting receipts" : "Sent, awaiting receipt" });
+        }
+        return f.myConfirmed ? ({ s: "received", t: "\u2713 Received" }) : ({ s: "sent", t: "Sent, awaiting receipt" });
+    }
+    // the answer just sent, shown on top of the list: {id, title, thankYou, n (its number), edited}
+    property var justSent: null
+    readonly property bool justReceived: {
+        var f = root.justSent ? forms[root.justSent.id] : null;
+        if (!f || root.justSent.edited) return false;
+        return root.justSent.multi ? (f.myReceipts || 0) >= root.justSent.n : !!f.myConfirmed;
+    }
+    function onAnswerSent(id, edited) {
+        var f = forms[id] || ({}), multi = f.maxPerRespondent !== undefined && f.maxPerRespondent !== 1;
+        root.justSent = { id: id, title: f.title || "", thankYou: f.thankYou || "", multi: multi, n: (f.myAnswerCount || 0) + 1, edited: edited };
+        root.finishIntent(true);
+        respond.reset(); root.detail = ({}); root.selectedId = "";   // back to the list, which shows how it stands
+        scroll.contentItem.contentY = 0;
+    }
+    function submitHarness() { respond.sendAnother(); respond.doSubmit(); }   // (harness)
     // leave the open form: Back keeps half-filled answers, Cancel forgets them
     function closeForm(discard) {
         root.finishIntent(false);
@@ -60,7 +84,7 @@ Item {
     function openId(id) {
         if (root.selectedId === id) return;
         respond.flushDraft(); respond.reset();
-        root.detail = ({});
+        root.detail = ({}); root.justSent = null;
         root.selectedId = id;
         Qt.callLater(root.loadDetail);
     }
@@ -145,7 +169,7 @@ Item {
         var id = String(r.formId || "").toLowerCase();
         respond.flushDraft();
         if (root.selectedId !== id) { root.detail = ({}); respond.reset(); }
-        root.selectedId = id;
+        root.selectedId = id; root.justSent = null;
         linkField.text = "";
         if (r.pending) toast("Form found - waiting for it to arrive from its creator");
         Qt.callLater(root.loadDetail);
@@ -211,6 +235,7 @@ Item {
     Rectangle { anchors.fill: parent; color: P.wbBg }
 
     ScrollView {
+        id: scroll
         anchors.fill: parent
         contentWidth: availableWidth
         clip: true
@@ -243,6 +268,23 @@ Item {
                 Layout.fillWidth: true
                 visible: root.selectedId === ""
                 spacing: 10
+                Rectangle {   // the answer just sent
+                    Layout.fillWidth: true; Layout.bottomMargin: 8
+                    visible: !!root.justSent
+                    implicitHeight: jsCol.implicitHeight + 36
+                    radius: 14; color: P.wbSuccessSubtle; border.color: P.wbSuccess; border.width: 1
+                    ColumnLayout {
+                        id: jsCol
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 18; spacing: 8
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.wbSuccess; font.pixelSize: 18; font.weight: Font.Bold; textFormat: Text.PlainText
+                               text: root.justSent ? "\u2713  " + (root.justSent.edited ? "Your edited answer was sent: " : "Your answer was sent: ") + root.justSent.title : "" }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; visible: text !== ""; color: P.wbText; font.pixelSize: 14; textFormat: Text.PlainText
+                               text: root.justSent ? root.justSent.thankYou : "" }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; visible: !!(root.justSent && !root.justSent.edited); font.pixelSize: 14; textFormat: Text.PlainText
+                               color: root.justReceived ? P.wbSuccess : P.wbWarning
+                               text: root.justReceived ? "The creator has received it." : "Waiting for the creator's receipt. It is sent again until it arrives; nothing more to do." }
+                    }
+                }
                 Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.wbTextSec; font.pixelSize: 14; textFormat: Text.PlainText
                        text: "Paste the link to a form. Your answers are sealed: only the people who made the form can read them." }
                 RowLayout {
@@ -263,10 +305,19 @@ Item {
                         implicitHeight: rowCol.implicitHeight + 22
                         radius: 10
                         color: rowMa.containsMouse ? P.wbSurfaceRaised : P.wbSurface
-                        border.color: P.wbBorder; border.width: 1
+                        border.color: modelData.state.s === "received" ? P.wbSuccess : modelData.state.s === "sent" ? P.wbWarning : P.wbBorder; border.width: 1
+                        Rectangle {   // sent / received
+                            id: stateBadge
+                            visible: modelData.state.s !== ""
+                            anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                            width: visible ? sbT.implicitWidth + 24 : 0; height: 28; radius: 14
+                            color: modelData.state.s === "received" ? P.wbSuccessSubtle : P.wbWarningSubtle
+                            Text { id: sbT; anchors.centerIn: parent; text: modelData.state.t; textFormat: Text.PlainText; font.pixelSize: 13; font.weight: Font.DemiBold
+                                   color: modelData.state.s === "received" ? P.wbSuccess : P.wbWarning }
+                        }
                         ColumnLayout {
                             id: rowCol
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.right: stateBadge.left; anchors.verticalCenter: parent.verticalCenter
                             anchors.leftMargin: 14; anchors.rightMargin: 14
                             spacing: 3
                             Text { Layout.fillWidth: true; elide: Text.ElideRight; text: modelData.title || modelData.id; color: P.wbText; font.pixelSize: 14; textFormat: Text.PlainText }
@@ -293,10 +344,10 @@ Item {
                 form: root.sel
                 myAddress: root.myAddress
                 host: root
-                onSent: function (formId) { root.finishIntent(true); }
+                onSent: function (formId, edited) { root.onAnswerSent(formId, edited); }
             }
             WbButton {
-                visible: !!(root.sel && root.sel.canRespond)
+                visible: !!(root.sel && root.sel.canRespond && !respond.sentView)
                 Layout.fillWidth: true
                 label: "Cancel"
                 onClicked: root.closeForm(true)

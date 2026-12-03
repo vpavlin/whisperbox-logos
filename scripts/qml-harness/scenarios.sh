@@ -72,6 +72,12 @@ expect '^CALL whisperbox_core createForm argc=1 args=.*"type":"radioButtons".*"o
 expect '^RESPOND req-h1 1 .*"link":"whisperbox://form' "  and the link comes back"
 WB_INTENT='whisperbox.forms.create;{"template":"karaoke"}' run intent-create-bad creator "{}"
 expect '^RESPOND req-h1 0 .*unknown template' "an unknown template is refused"
+WB_INTENT='whisperbox.forms.create;{"template":"nps"}' WB_DUMP=draftTitle run intent-create-busy creator '{"showCreate":true,"draftDirty":true,"draftTitle":"Mine, unsaved"}'
+expect '^RESPOND req-h1 0 .*unsaved form.* busy' "forms.create while the user edits a form: busy"
+expect 'DUMP draftTitle \["Mine, unsaved"\]' "  and the user's form stays"
+WB_INTENT='whisperbox.forms.summary;{"form":"Lunch poll","includeText":true}' WB_DUMP=textShare run intent-summary-busy creator '{"textShare":{"rid":"first","requester":"a","title":"t","count":1,"data":{},"texts":[]}}'
+expect '^RESPOND req-h1 0 .* busy' "a second request for written answers: busy"
+expect 'DUMP textShare .*"rid":"first"' "  and the first consent card stays"
 WB_INTENT='whisperbox.forms.share;{"form":"Members only"}' run intent-share creator "{}"
 expect '^RESPOND req-h1 1 .*"link":"whisperbox://form\?id=form-' "forms.share returns the link"
 WB_INTENT='whisperbox.forms.close;{"form":"Members only"}' run intent-close creator "{}"
@@ -207,6 +213,26 @@ deny 'CALL whisperbox_core createForm' "anonymous + members-only is not publishe
 run coowners-panel lifecycle "{\"selectedId\":\"$CAPPED\",\"showCoOwners\":true}"
 run coowner-add lifecycle "{\"selectedId\":\"$CAPPED\",\"showCoOwners\":true}" "addCoOwnerHarness"
 expect "CALL whisperbox_core addCoOwner argc=2 args=$CAPPED \\| 02" "Add co-owner -> addCoOwner(formId, code)"
+
+# ── processed answers, links, what a respondent sees after sending (ADR 0033) ──
+GAME=$(fid processed "Propose a game"); GAME_R=$(fid multi-respondent "Propose a game")
+WB_DUMP=respList run processed-open processed "{\"selectedId\":\"$GAME\",\"respMode\":\"one\"}" "processFirst"
+expect "CALL whisperbox_core setProcessed argc=3 args=$GAME \\| 0000000000000001 \\| true\$" "Mark as processed -> setProcessed(formId, answerId, true)"
+expect 'DUMP respList .*Chess.*Snake' "the open answers"
+deny 'DUMP respList .*"Go"' "  without the processed one"
+WB_DUMP=respList run processed-list processed "{\"selectedId\":\"$GAME\",\"respMode\":\"one\",\"respProcessed\":true}" "processFirst"
+expect "CALL whisperbox_core setProcessed argc=3 args=$GAME \\| 0000000000000002 \\| false\$" "Move back to open"
+run processed-question processed "{\"selectedId\":\"$GAME\",\"respMode\":\"question\",\"byQIndex\":1}"
+run processed-summary processed "{\"selectedId\":\"$GAME\",\"respMode\":\"summary\"}"
+run multi-studio multi-respondent "{\"selectedId\":\"$GAME_R\"}"
+QML="$HDIR/../../module-respond/qml/Main.qml"
+run respond-list multi-respondent "{}"
+run respond-form multi-respondent "{\"selectedId\":\"$GAME_R\"}"
+WB_DUMP=selectedId,justSent run respond-sent multi-respondent "{\"selectedId\":\"$GAME_R\"}" "submitHarness"
+expect 'CALL whisperbox_core submitResponse argc=2' "an answer is sent"
+expect 'DUMP selectedId \[""\]' "  and the person is back at the list"
+expect 'DUMP justSent .*"n":2.*"title":"Propose a game"' "  which says so on top"
+QML=$STUDIO
 
 # ── quiz + private replies ──
 QUIZ=$(fid quiz "Quiz")
