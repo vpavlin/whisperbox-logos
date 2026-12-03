@@ -48,6 +48,8 @@ static std::string formTopic(const std::string& formId) {
     return std::string("/whisperbox/2/form-") + "0123456789abcdef"[h[0] >> 4] + "/proto";
 }
 static bool isWireTopic(const std::string& t) { return t.rfind("/whisperbox/2/form-", 0) == 0; }
+// a form's owners' private topic (ADR 0032); same app name and version, so the same relay shard
+static bool isOurTopic(const std::string& t) { return isWireTopic(t) || t.rfind("/whisperbox/2/own-", 0) == 0; }
 static long long envLL(const char* name, long long def) {
     if (const char* v = std::getenv(name)) { char* end = nullptr; long long x = std::strtoll(v, &end, 10); if (end && *end == 0 && x > 0) return x; }
     return def;
@@ -794,7 +796,7 @@ void WhisperboxCoreImpl::bootstrapDelivery() {
         // wait out the IPC timeout): hand the work to this module's thread. They may also arrive
         // after we're gone: through m_life only (FR-8).
         modules().loam_core.onReceived([life](const std::string& topic, const std::string&, const std::string& payloadB64, int64_t ts) {
-            if (!isWireTopic(topic)) return;
+            if (!isOurTopic(topic)) return;
             // ts: the message's network timestamp in ns (loam_core >= 0.8.0: 0 = none, and an
             // earlier-stamped duplicate is delivered again). Older loam_core passes the WakuMessage
             // time on this relay path too. Any of them bounds when the answer existed (ADR 0019).
@@ -963,7 +965,13 @@ void WhisperboxCoreImpl::bootstrapDirect() {
             const std::string topic = a.at(1).is_string() ? a.at(1).get<std::string>() : std::string();
             const int64_t ts = a.back().is_number() ? (int64_t)a.back().get<double>() : 0;
             LogosMap payload = a.at(2);
-            hop([rcb, topic, payload, ts](WhisperboxCoreImpl*) { rcb(topic, "", payload, ts); });
+            // delivery_module 0.3+: [hash, topic, payload, source, ts]; "history" = its own Store backfill
+            const bool history = a.size() >= 5 && a.at(3).is_string() && a.at(3).get<std::string>() == "history";
+            hop([rcb, topic, payload, ts, history](WhisperboxCoreImpl* self) {
+                self->m_rxHistory = history;
+                try { rcb(topic, "", payload, ts); } catch (...) { self->m_rxHistory = false; throw; }
+                self->m_rxHistory = false;
+            });
         });
         if (sub.valid()) d->subs.push_back(std::move(sub));
     };
@@ -993,9 +1001,13 @@ void WhisperboxCoreImpl::bootstrapDirect() {
     cfg.senderId = m_deviceId;
     d->t = std::make_unique<DT>(std::move(ops), std::move(cfg));
     d->t->onFrame = [this](const loam::delivery::Frame& f) {
-        if (!isWireTopic(f.topic)) return;
-        // f.bytes = what was sent: the base64 envelope text (the ingest peels one or two layers)
-        ingestEnvelopeText(f.bytes, /*channelPath=*/true, netMsOf(f.ts, nowMs()));
+        if (!isOurTopic(f.topic)) return;
+        // f.bytes = what was sent: the base64 envelope text (the ingest peels one or two layers).
+        // Backfilled frames are Store copies: their old timestamp counts, an ASK in them doesn't.
+        const bool hist = m_rxHistory;
+        m_histIngest = hist;
+        ingestEnvelopeText(f.bytes, /*channelPath=*/!hist, netMsOf(f.ts, nowMs(), /*fromStore=*/hist));
+        m_histIngest = false;
     };
     d->t->onReady = [this] { onTransportStatus("Connected"); };
     d->t->onError = [this](const std::string& e) {
@@ -1034,6 +1046,7 @@ void WhisperboxCoreImpl::onTransportStatus(const std::string& st) {
         m_startFailures = 0;
         m_joinedTopics.clear();
         syncTopics();      // join our forms' buckets and pull what Store has for them
+        ownSyncSoon();     // ADR 0032
         setStatus("Connected");
         publishState();
     } else if (!m_nodeReady) {
@@ -1046,7 +1059,7 @@ void WhisperboxCoreImpl::onTransportStatus(const std::string& st) {
         const bool recovered = st == "Connected";
         setStatus(st);
         // a new or restarted node knows none of our topics: join them all again (audit W2-4)
-        if (recovered) { m_joinedTopics.clear(); syncTopics(); storePullAll(); drainSendQueue(); }
+        if (recovered) { m_joinedTopics.clear(); syncTopics(); ownSyncSoon(); storePullAll(); drainSendQueue(); }
         publishState();
     }
 }
@@ -1745,6 +1758,8 @@ void WhisperboxCoreImpl::syncTopics() {
     if (!m_nodeReady) return;
     std::set<std::string> want;
     for (const auto& f : relevantForms()) want.insert(formTopic(f));
+    refreshOwners();
+    for (const auto& kv : m_own) want.insert(kv.second.topic);
     for (const auto& t : want) {
         if (m_joinedTopics.count(t)) continue;
         if (m_via == Via::Direct) { if (!m_direct || !m_direct->t) continue; m_direct->t->join(t); }
@@ -1756,7 +1771,7 @@ void WhisperboxCoreImpl::syncTopics() {
             });
         }
         m_joinedTopics.insert(t);
-        storePull(t);   // a bucket we hadn't held: what's there from before we listened
+        if (isWireTopic(t)) storePull(t);   // a bucket we hadn't held: what's there from before we listened
     }
     m_subscribed = !m_joinedTopics.empty();
 }
@@ -1907,7 +1922,7 @@ void WhisperboxCoreImpl::storePull(const std::string& topic) {
 void WhisperboxCoreImpl::storePullAll() {
     m_lastPullRoundMs = nowMs();
     m_pullRetryAt = 0;   // start, reconnect or resync: don't wait for a failed pull's retry
-    for (const auto& t : m_joinedTopics) m_pullWant.insert(t);
+    for (const auto& t : m_joinedTopics) if (isWireTopic(t)) m_pullWant.insert(t);   // owner topics are live only (ADR 0032)
     kickPull();
 }
 // One Store query at a time, for every bucket that wants one (Store takes a list of content topics):
@@ -1918,13 +1933,15 @@ void WhisperboxCoreImpl::kickPull() {
     if (m_pullRetryAt && nowMs() < m_pullRetryAt) return;
     auto life = m_life;
     if (m_storePeers.empty()) {
+        // logos.test since the key rotation of 2026-11-27 (the :30303 nodes answer Store queries; 1.2.0 still
+        // had the old IDs here, so every pull failed)
         m_storePeers = {
-            "/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF8WtwGPmeGHgYAX2277jHgy5cW9F7zsB8EqUjBZQAZQ3",
-            "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmQ9X2xDfPG3uL77V9piYDhjq14JhKCtcmNYsTMKNqrKCj",
-            "/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUuXhUW9bdJpzN1kfDziFiUZo4bszTk66cvr7uuyCHXR7",
-            "/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmB8NYprrfQrgWVzsJtYWkfjsXbmJEGNMG6othXsQ53BwG",
-            "/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmL3oU95jh1BZHozn3uNhx8HEneirgr8M1jEAapzXGDqRF",
-            "/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAm28CoBZjpyxsanC8tQpbvZ7bZJnVYuB1EgFzb571qpWsV"};
+            "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH",
+            "/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT",
+            "/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG",
+            "/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc",
+            "/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45",
+            "/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9"};
         if (const char* ov = std::getenv("WHISPERBOX_STORE_PEERS")) {
             std::vector<std::string> mine; std::stringstream ss(ov); std::string a;
             while (std::getline(ss, a, ',')) if (!trim(a).empty()) mine.push_back(trim(a));
@@ -2131,6 +2148,7 @@ void WhisperboxCoreImpl::wireSchedule() {
     // Store: every 15 min (and on start / reconnect)
     if (now - m_lastPullRoundMs >= envLL("WHISPERBOX_PULL_MS", 15 * minute)) storePullAll();
     kickPull();   // a pull waiting for its retry
+    ownSchedule();
     drainSendQueue();
 }
 
@@ -2192,9 +2210,11 @@ bool WhisperboxCoreImpl::ingestOne(json e, long long netMs, bool live, bool bund
             if (live && !(bundled && dup) && !(isResp ? takeToken(m_respTokens, m_respRefillMs, 600) : takeToken(m_sigTokens, m_sigRefillMs, 600))) { m_admDropBudget++; return false; }
             // a Store pull: duplicates cost too, so a reply full of copies can't make us look forever (R3-10)
             if (m_storeIngest) { if (m_storeSeenLeft <= 0) { m_storeDropCap++; return false; } m_storeSeenLeft--; }
+            // Delivery's backfill isn't paged by us: bounded by a budget of its own (a Store is untrusted)
+            if (m_histIngest && !takeToken(m_histTokens, m_histRefillMs, 5000)) { m_storeDropCap++; return false; }
             if (dup) {   // known without a scan of the log, and without verifying it again
                 m_rxDup++;
-                if (isResp) resendReceiptFor(e.value("id", ""));   // a retry: the receipt didn't reach the respondent
+                if (isResp && !m_ownIngest) resendReceiptFor(e.value("id", ""));   // a retry: the receipt didn't reach the respondent
                 if (noteNetTime(e, netMs)) { m_publishDirty = true; scheduleFlush(); }
                 return false;
             }
@@ -2238,6 +2258,7 @@ void WhisperboxCoreImpl::ingestEnvelopeText(const std::string& text, bool channe
     // The wire payload is base64 text; a peer may single- OR double-encode. Try the
     // double-peel first, then a single peel (qaku convention).
     auto tryText = [this, netMs, channelPath](const std::string& t) -> bool {
+        if (t.compare(0, 4, "WBO1") == 0) { ownFrame(t, channelPath); return true; }   // owner sync (ADR 0032)
         json env = whisperbox::parseEnvelope(t);
         if (!env.is_object() || !env.contains("type") || !env["type"].is_string()) return false;
         const std::string type = env["type"].get<std::string>();
@@ -2304,7 +2325,7 @@ bool WhisperboxCoreImpl::noteNetTime(const json& e, long long netMs) {
     // never before the Store window we asked for (audit R2-5)
     if (m_storeIngest && m_storeWindowMs > 0 && netMs < m_storeWindowMs) netMs = m_storeWindowMs;
     if (it != m_netTimes.end() && it->second <= netMs) return false;
-    if (!m_storeIngest) m_netLive.insert(id);
+    if (!m_storeIngest && !m_histIngest && !m_ownIngest) m_netLive.insert(id);
     m_netTimes[id] = netMs;
     m_netTs++;
     m_netGen++;
@@ -2317,6 +2338,10 @@ void WhisperboxCoreImpl::noteFirstSeen(const json& e) {
     const std::string id = e.value("id", "");
     if (id.empty() || m_firstSeen.count(id)) return;
     m_firstSeen[id] = nowMs();
+    // from another owner of the form (ADR 0032): when THEY first saw it - so an answer that reached them in
+    // time isn't judged late here. Never before the answer's own HLC allows, never in the future.
+    if (m_ownIngest && m_ownSeenMs > 0 && e.contains("hlc") && e["hlc"].value("wall", 0LL) > 0)
+        m_firstSeen[id] = std::min(nowMs(), std::max(m_ownSeenMs, e["hlc"].value("wall", 0LL) - 5 * 60000LL));
     m_netGen++;
     m_firstDirty = true; scheduleFlush();
 }
@@ -2548,6 +2573,7 @@ OrderedJson WhisperboxCoreImpl::buildSnapshot() {
         {"rxRaw", m_rxRaw}, {"rxSeen", m_rxSeen}, {"rxNew", m_rxNew}, {"rxDup", m_rxDup},
         {"txTotal", m_txTotal}, {"admDropSig", m_admDropSig}, {"admDropType", m_admDropType}, {"admDropShape", m_admDropShape}, {"admDropFuture", m_admDropFuture}, {"rxBad", m_rxBad}, {"loadDropped", m_loadDropped}, {"netTs", m_netTs}, {"netDisagree", m_netDisagree}, {"serveSkipped", m_serveSkipped},
         {"rbsrRx", m_rbsrRx}, {"legacyReseeds", m_legacyReseeds},
+        {"ownForms", (long)m_own.size()}, {"ownTx", m_ownTx}, {"ownRx", m_ownRx}, {"ownNew", m_ownNew}, {"ownDropped", m_ownDropped},   // owner sync (ADR 0032)
         {"admDropBudget", m_admDropBudget}, {"admDropUnwanted", m_admDropUnwanted}, {"txErr", m_txErr}, {"txDropped", m_txDropped}, {"storeDropTopic", m_storeDropTopic}, {"storeDropCap", m_storeDropCap}, {"admDropFull", m_admDropFull}, {"ctlDropBudget", m_ctlDropBudget}, {"startFailures", m_startFailures}, {"logBytes", (long long)m_logBytes}, {"logResponses", (long long)m_logResponses},
     });
     return snap;
@@ -4136,4 +4162,212 @@ std::string WhisperboxCoreImpl::resync() {
     publishState();
     json out = {{"ok", true}, {"logSize", (int)m_log.size()}};
     return out.dump();
+}
+
+// ── owner sync (ADR 0032) ───────────────────────────────────────────────────────
+// The creator and co-owners of one form hold its key, and nothing else made them agree: a respondent stops
+// at the first owner's receipt, so an owner that was offline longer than Store keeps things never got the
+// answer. They reconcile on a private topic, only when one connects (no timer), sealed with a key derived
+// from the form's. Answers travel with the time the sender knows for them; receipts are compared per
+// confirmed answer (two owners may hold different receipt events for one answer).
+//   frame = "WBO1" | tag(8) | nonce(12) | ChaCha20-Poly1305({t: hi|rb|ev, ts, from, ...}), aad = the first 12 bytes
+static constexpr int kOwnPrio = 7;             // after everything else in the send queue
+static constexpr size_t kOwnMaxForms = 20;     // asked about per connect
+static constexpr long long kOwnFresh = 10 * 60000LL;
+
+void WhisperboxCoreImpl::refreshOwners() {
+    const std::string key = std::to_string(m_logGen) + "|" + std::to_string(m_coAccepted.size()) + "|" + std::to_string(m_coDeclined.size()) + "|" + m_signId.address;
+    if (key == m_ownKeyGen) return;
+    m_ownKeyGen = key;
+    std::map<std::string, OwnForm> now;
+    if (m_signId.valid) {
+        const OrderedJson st = foldedState();
+        const auto keys = formKeysFor(st);
+        for (auto it = st["forms"].begin(); it != st["forms"].end(); ++it) {
+            const auto& f = it.value();
+            const bool mine = f.value("creator", "") == m_signId.address;
+            const bool shared = f.contains("coOwners") && f["coOwners"].is_array() && !f["coOwners"].empty();
+            if (!(mine && shared) && !isCoOwner(f)) continue;   // a form nobody else owns: nothing to agree on
+            const std::string pub = f.value("publicKey", "");
+            auto k = keys.find(pub);
+            // a legacy form's key is the identity key, never shared; a Keycard form's isn't on this device
+            if (k == keys.end() || pub == m_signId.pubHex) continue;
+            auto old = m_own.find(it.key());
+            if (old != m_own.end() && old->second.pub == pub) { now[it.key()] = old->second; continue; }
+            OwnForm o; o.pub = pub;
+            const whisperbox::Bytes salt = whisperbox::strBytes("whisperbox.owners.v1" + it.key());
+            o.key = whisperbox::hkdfSha256(k->second->priv, salt, whisperbox::strBytes("key"), 32);
+            const whisperbox::Bytes t = whisperbox::hkdfSha256(k->second->priv, salt, whisperbox::strBytes("topic"), 8);
+            o.tag.assign(t.begin(), t.end());
+            o.topic = "/whisperbox/2/own-" + whisperbox::toHex(t) + "/proto";
+            o.hiAt = nowMs() + ownJitter(2, 10);   // new here (just shared, just accepted)
+            now[it.key()] = o;
+        }
+    }
+    m_own = std::move(now);
+}
+// a random delay between a and b seconds (a test's "minute" shrinks it)
+long long WhisperboxCoreImpl::ownJitter(int a, int b) {
+    unsigned char rb[2] = {0, 0}; RAND_bytes(rb, 2);
+    const double sec = a + (b - a) * (((rb[0] << 8) | rb[1]) / 65535.0);
+    return (long long)(sec * envLL("WHISPERBOX_MINUTE_MS", 60000LL) / 60.0);
+}
+void WhisperboxCoreImpl::ownSyncSoon() {
+    refreshOwners();
+    size_t n = 0;
+    for (auto& kv : m_own) { kv.second.rounds = 0; if (n++ < kOwnMaxForms) kv.second.hiAt = nowMs() + ownJitter(2, 10); }
+}
+void WhisperboxCoreImpl::ownSend(const std::string& fid, json msg) {
+    auto o = m_own.find(fid);
+    if (o == m_own.end()) return;
+    size_t queued = 0; for (const auto& m : m_outQ) if (m.prio == kOwnPrio) queued++;
+    if (queued >= 200) { m_ownDropped++; return; }
+    msg["ts"] = nowMs(); msg["from"] = m_deviceId;
+    const std::string head = std::string("WBO1") + o->second.tag, text = msg.dump();
+    whisperbox::Bytes nonce(12); if (RAND_bytes(nonce.data(), 12) != 1) return;
+    const whisperbox::Bytes ct = whisperbox::aeadSeal(o->second.key, nonce, whisperbox::strBytes(text), whisperbox::strBytes(head));
+    std::string frame = head; frame.append(nonce.begin(), nonce.end()); frame.append(ct.begin(), ct.end());
+    m_outQ.push_back(OutMsg{kOwnPrio, m_outSeq++, o->second.topic, std::move(frame), "own:" + whisperbox::toHex(nonce)});
+    m_ownTx++;
+}
+// What the owners of a form should agree on: its answers, its signed events, and which answers are confirmed.
+void WhisperboxCoreImpl::ownIndex(const std::string& fid, whisperbox::rbsr::Index& x, std::map<std::string, size_t>& pos) {
+    const OrderedJson st = foldedState();
+    if (!st["forms"].contains(fid)) return;
+    const auto& f = st["forms"][fid];
+    const auto keys = formKeysFor(st);
+    std::set<std::string> authors = {lc(f.value("creator", ""))}, confirmed;
+    if (f.contains("coOwners") && f["coOwners"].is_array()) for (const auto& c : f["coOwners"]) if (c.is_object()) authors.insert(lc(c.value("address", "")));
+    if (f.contains("confirmations") && f["confirmations"].is_array()) for (const auto& c : f["confirmations"]) if (c.is_string()) confirmed.insert(c.get<std::string>());
+    std::map<std::string, std::string> tagCid;
+    for (const auto& pr : receiptPairs(st)) if (pr.fid == fid && confirmed.count(pr.cid)) tagCid[pr.sec.tag] = pr.cid;
+    std::vector<std::string> items;
+    auto add = [&](const std::string& k, size_t i) { if (pos.emplace(k, i).second) items.push_back(k); };
+    for (size_t i = 0; i < m_log.size(); i++) {
+        const json& e = m_log[i];
+        if (!e.is_object() || !e.contains("payload") || !e["payload"].is_object()) continue;
+        const std::string t = e.value("type", "");
+        const json& p = e["payload"];
+        if (t == RESPONSE_SUBMIT) {
+            const json dec = openAnswer(st, keys, e.value("id", ""), p.value("encryptedPayload", ""));
+            if (dec.is_object() && dec.contains("formId") && dec["formId"].is_string() && lc(dec["formId"].get<std::string>()) == fid) add(whisperbox::eventKey(e), i);
+        } else if (t == whisperbox::RESPONSE_RECEIPT) {
+            if (p.contains("r") && p["r"].is_array()) for (const auto& y : p["r"]) if (y.is_object() && y.contains("t") && y["t"].is_string()) {
+                auto c = tagCid.find(y["t"].get<std::string>()); if (c != tagCid.end()) add("c:" + c->second, i); }
+        } else if (formIdOf(e) == fid) {
+            const std::string author = lc(t == FORM_PUBLISH ? p.value("creator", "") : p.value("author", ""));
+            if (t == FORM_PUBLISH ? author != lc(f.value("creator", "")) : !authors.count(author)) continue;
+            if (t != RESPONSE_CONFIRM) { add(whisperbox::eventKey(e), i); continue; }
+            if (p.contains("confirmationId") && p["confirmationId"].is_string() && confirmed.count(p["confirmationId"].get<std::string>())) add("c:" + p["confirmationId"].get<std::string>(), i);
+            if (p.contains("confirmationIds") && p["confirmationIds"].is_array()) for (const auto& c : p["confirmationIds"]) if (c.is_string() && confirmed.count(c.get<std::string>())) add("c:" + c.get<std::string>(), i);
+        }
+    }
+    x.build(std::move(items));
+}
+// Answer an owner's reconciliation messages: one frame with every reply, and the events they lack.
+void WhisperboxCoreImpl::ownRespond(const std::string& fid, const std::string& to, const json& msgs) {
+    whisperbox::rbsr::Index x; std::map<std::string, size_t> pos;
+    ownIndex(fid, x, pos);
+    json out = json::array(); std::set<size_t> serve;
+    size_t n = 0;
+    for (const auto& m : msgs) {
+        if (++n > 32 || !m.is_object() || !whisperbox::wellFormedCatchup(m)) { m_rxBad++; break; }
+        auto st = whisperbox::rbsr::respond(x, m, m_deviceId);
+        if (st.bad) { m_rxBad++; continue; }
+        for (auto& r : st.replies) if (out.size() < 32) out.push_back(std::move(r));
+        for (const auto& id : st.serve) { auto it = pos.find(id); if (it != pos.end() && serve.size() < 400) serve.insert(it->second); }
+        // an answer goes with its receipt, or an owner with automatic receipts would send a second one
+        for (const auto& id : st.serve) { auto it = pos.find(id); if (it == pos.end() || m_log[it->second].value("type", "") != RESPONSE_SUBMIT) continue;
+            auto c = m_openCache.find(m_log[it->second].value("id", ""));
+            if (c == m_openCache.end() || !c->second.dec.is_object()) continue;
+            auto r = pos.find("c:" + (c->second.dec.contains("confirmationId") && c->second.dec["confirmationId"].is_string() ? c->second.dec["confirmationId"].get<std::string>() : std::string()));
+            if (r != pos.end()) serve.insert(r->second); }
+    }
+    if (!out.empty()) ownSend(fid, {{"t", "rb"}, {"to", to}, {"ms", out}});
+    if (serve.empty()) return;
+    auto rank = [](const json& e) { const std::string t = e.value("type", ""); return t == FORM_PUBLISH ? 0 : t == whisperbox::FORM_COOWNER ? 1 : t == RESPONSE_SUBMIT ? 3 : (t == whisperbox::RESPONSE_RECEIPT || t == RESPONSE_CONFIRM) ? 4 : 2; };
+    std::vector<size_t> order(serve.begin(), serve.end());
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return rank(m_log[a]) < rank(m_log[b]); });
+    json chunk = json::array(); size_t bytes = 0;
+    auto flush = [&] { if (!chunk.empty()) ownSend(fid, {{"t", "ev"}, {"to", to}, {"ev", chunk}}); chunk = json::array(); bytes = 0; };
+    for (size_t i : order) {
+        const json& e = m_log[i];
+        const size_t n2 = e.dump().size();
+        if (n2 > whisperbox::kMaxWireEventBytes) { m_txDropped++; continue; }
+        if (bytes + n2 > whisperbox::kMaxWireEventBytes) flush();
+        json it = {{"e", e}};
+        const std::string id = e.value("id", "");
+        if (e.value("type", "") == RESPONSE_SUBMIT) {
+            if (auto t = m_netTimes.find(id); t != m_netTimes.end()) it["t"] = t->second;
+            if (auto f = m_firstSeen.find(id); f != m_firstSeen.end()) it["s"] = f->second;
+        }
+        chunk.push_back(std::move(it)); bytes += n2 + 60;
+    }
+    flush();
+}
+void WhisperboxCoreImpl::ownFrame(const std::string& raw, bool live) {
+    if (raw.size() < 4 + 8 + 12 + 16) { m_rxBad++; return; }
+    if (!takeToken(m_ctlTokens, m_ctlRefillMs, 120)) { m_ctlDropBudget++; return; }
+    refreshOwners();
+    const std::string tag = raw.substr(4, 8), fidKey = raw.substr(12, 12);
+    for (auto& kv : m_own) {
+        if (kv.second.tag != tag) continue;
+        const std::string fid = kv.first;
+        json m;
+        try {
+            const whisperbox::Bytes pt = whisperbox::aeadOpen(kv.second.key, whisperbox::strBytes(fidKey), whisperbox::strBytes(raw.substr(24)), whisperbox::strBytes(raw.substr(0, 12)));
+            m = whisperbox::parseLimited(std::string(pt.begin(), pt.end()));
+        } catch (...) { m_rxBad++; return; }
+        if (!m.is_object() || !m.contains("t") || !m["t"].is_string() || !m.contains("from") || !m["from"].is_string() || !m.contains("ts") || !m["ts"].is_number_integer()) { m_rxBad++; return; }
+        const std::string from = m["from"].get<std::string>(), t = m["t"].get<std::string>();
+        const std::string to = m.contains("to") && m["to"].is_string() ? m["to"].get<std::string>() : "";
+        if (from == m_deviceId || from.empty() || from.size() > 64) return;
+        if (!m_ownNonces.insert(fidKey).second) return;   // a replayed or doubled frame
+        m_ownNonceQ.push_back(fidKey);
+        if (m_ownNonceQ.size() > 4096) { m_ownNonces.erase(m_ownNonceQ.front()); m_ownNonceQ.pop_front(); }
+        m_ownRx++;
+        const long long ts = m["ts"].get<long long>(), now = nowMs();
+        if (t == "ev") {
+            m_ownWait.erase(fid + "|" + to);   // somebody serves them already
+            if (!m.contains("ev") || !m["ev"].is_array() || m["ev"].size() > 2000) { m_rxBad++; return; }
+            long got = 0;
+            for (const auto& it : m["ev"]) {
+                if (!it.is_object() || !it.contains("e")) continue;
+                m_ownIngest = true;
+                m_ownSeenMs = it.contains("s") && it["s"].is_number_integer() ? it["s"].get<long long>() : 0;
+                const long long nt = it.contains("t") && it["t"].is_number_integer() ? it["t"].get<long long>() : 0;
+                try { if (ingestOne(it["e"], nt > 0 && nt <= now ? nt : 0, /*live=*/false, /*bundled=*/true)) got++; } catch (...) { m_rxBad++; }
+                m_ownIngest = false; m_ownSeenMs = 0;
+            }
+            m_ownNew += got;
+            // more to come (a step serves a bounded part), or another owner has more: ask once more when quiet
+            auto o = m_own.find(fid);
+            if (got && o != m_own.end() && o->second.rounds < 100) { o->second.rounds++; o->second.hiAt = now + ownJitter(20, 30); }
+            return;
+        }
+        if (!live || ts < now - kOwnFresh || ts > now + kOwnFresh) return;   // talk is live only; events count whenever they come
+        if (t == "hi" && m.contains("m") && m["m"].is_object()) {
+            if (m_ownWait.size() < 200) m_ownWait[fid + "|" + from] = OwnWait{fid, from, m["m"], now + ownJitter(0, 15)};
+        } else if (t == "rb") {
+            if (to != m_deviceId) { m_ownWait.erase(fid + "|" + to); return; }
+            if (m.contains("ms") && m["ms"].is_array()) ownRespond(fid, from, m["ms"]);
+        }
+        return;
+    }
+}
+void WhisperboxCoreImpl::ownSchedule() {
+    if (!m_nodeReady) return;
+    const long long now = nowMs();
+    for (auto it = m_ownWait.begin(); it != m_ownWait.end();) {
+        if (now < it->second.due) { ++it; continue; }
+        const OwnWait w = it->second; it = m_ownWait.erase(it);
+        ownRespond(w.fid, w.from, json::array({w.msg}));   // nothing to say when we agree
+    }
+    for (auto& kv : m_own) {
+        if (!kv.second.hiAt || now < kv.second.hiAt || !m_joinedTopics.count(kv.second.topic)) continue;
+        kv.second.hiAt = 0;
+        whisperbox::rbsr::Index x; std::map<std::string, size_t> pos;
+        ownIndex(kv.first, x, pos);
+        ownSend(kv.first, {{"t", "hi"}, {"m", whisperbox::rbsr::initialMessage(x, m_deviceId)}});
+    }
 }

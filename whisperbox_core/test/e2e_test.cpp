@@ -178,6 +178,142 @@ static json responsesOf(Peer& p, const std::string& fid) {
     return d.value("ok", false) && d.contains("responses") ? d["responses"] : json::array();
 }
 
+// ── ADR 0032: owners of one form (creator, co-owners, a hub) sync with each other ──
+static void ownerSync() {
+    std::printf("owner sync (ADR 0032):\n");
+    setenv("WHISPERBOX_MINUTE_MS", "6000", 1);   // a "minute" is 6 s here
+    auto& bus = FakeBus::get();
+    const json q = json::array({{{"id", "q1"}, {"type", "boolean"}, {"text", "?"}, {"required", true}}});
+    auto ownFrames = [&](size_t from = 0) { std::vector<std::string> v; for (size_t i = from; i < bus.store.size(); i++) if (bus.store[i].topic.rfind("/whisperbox/2/own-", 0) == 0) v.push_back(bus.store[i].raw); return v; };
+    auto up = [&](Peer& p) { return waitUntil([&] { return p.snap()["nodeReady"] == true; }, 8000); };
+    auto link = [](Peer& c, const std::string& f) { return "whisperbox://form?id=" + f + "&by=" + c.snap()["identity"]["address"].get<std::string>(); };
+    auto receipts = [](Peer& p) { int n = 0; std::lock_guard<std::recursive_mutex> lk(p.core->m_mtx); for (auto& e : p.core->m_log) { const std::string t = e.value("type", ""); if (t == "response.receipt" || t == "response.confirm") n++; } return n; };
+    auto share = [&](Peer& c, Peer& h, const std::string& f) {
+        h.call(h.core->importForm(link(c, f)));
+        CHECK(c.call(c.core->addCoOwner(f, h.snap()["identity"]["pubHex"])).value("ok", false), "co-owner added");
+        CHECK(waitUntil([&] { return h.call(h.core->acceptCoOwner(f)).value("ok", false) && formOf(h, f).value("coOwner", false); }, 15000), "co-owner accepts");
+    };
+    auto answer = [&](Peer& b, Peer& c, const std::string& l, const std::string& f) {
+        b.call(b.core->importForm(l)); (void)c;
+        return waitUntil([&] { return foldOf(b)["forms"].contains(f); }, 12000) && b.call(b.core->submitResponse(f, json::array({{{"questionId", "q1"}, {"value", true}}}).dump())).value("ok", false);
+    };
+
+    auto A = mkPeer("own-A"), H = mkPeer("own-H"), B = mkPeer("own-B");
+    CHECK(up(*A) && up(*H) && up(*B), "creator, hub and respondent are up");
+    // a form with no co-owner costs nothing
+    std::string solo = A->call(A->core->createForm(json({{"title", "Solo"}, {"questions", q}}).dump())).value("formId", "");
+    pump(6000);
+    CHECK(ownFrames().empty() && A->core->m_own.empty(), "a form nobody else owns: no owner topic, no messages");
+    std::string f = A->call(A->core->createForm(json({{"title", "Proposals"}, {"questions", q}, {"multipleResponses", true}}).dump())).value("formId", "");
+    const std::string l = link(*A, f);
+    share(*A, *H, f);
+    CHECK(H->call(H->core->setAutoReceipts(f, "true")).value("ok", false), "the hub sends receipts by itself");
+    CHECK(waitUntil([&] { return A->core->m_own.count(f) && H->core->m_own.count(f); }, 8000) && A->core->m_own[f].topic == H->core->m_own[f].topic, "both derive the same private topic");
+    pump(8000);
+
+    // the gap: the creator is off; the hub takes and confirms the answer; Store forgets
+    A->stop();
+    CHECK(answer(*B, *H, l, f), "the respondent answers while the creator is off");
+    CHECK(waitUntil([&] { return responsesOf(*H, f).size() == 1 && responsesOf(*H, f)[0].value("confirmed", false); }, 15000), "the hub has it and confirms it");
+    CHECK(waitUntil([&] { return formOf(*B, f).value("myConfirmed", false); }, 15000), "the respondent has its receipt and stops retrying");
+    pump(500);
+    bus.store.clear();
+    const size_t mark = bus.store.size();
+    A->start(); up(*A);
+    CHECK(waitUntil([&] { return responsesOf(*A, f).size() == 1; }, 25000), "the creator gets the answer from the hub");
+    const json ra = responsesOf(*A, f).empty() ? json::object() : responsesOf(*A, f)[0], rh = responsesOf(*H, f)[0];
+    CHECK(ra.value("confirmed", false), "...already confirmed");
+    CHECK(ra.value("timeVerified", false) == rh.value("timeVerified", false) && ra["receivedAt"] == rh["receivedAt"], "...with the time the hub knew for it");
+    const int rBefore = receipts(*A);
+    CHECK(A->call(A->core->setAutoReceipts(f, "true")).value("ok", false), "automatic receipts on at the creator too");
+    pump(9000);
+    CHECK(receipts(*A) == rBefore && receipts(*A) == receipts(*H), "no second receipt for an answer the hub confirmed");
+    bool clear = false; for (const auto& r : ownFrames(mark)) if (whisperbox::b64decode(r).find(f) != std::string::npos || r.find(f) != std::string::npos) clear = true;
+    CHECK(!ownFrames(mark).empty() && !clear, "the sync's frames name neither the form nor anything in it");
+
+    // in agreement: quiet
+    size_t m1 = bus.store.size(); pump(15000);
+    CHECK(ownFrames(m1).empty(), "owners that agree send nothing while nothing happens (" + std::to_string(ownFrames(m1).size()) + ")");
+    A->stop(); m1 = bus.store.size(); A->start(); up(*A); pump(12000);
+    CHECK(ownFrames(m1).size() == 1, "a restart costs one message when the owners agree (" + std::to_string(ownFrames(m1).size()) + ")");
+
+    // the other way round, and many answers
+    H->stop();
+    std::vector<std::unique_ptr<Peer>> rs;
+    int sent = 0;
+    for (int i = 0; i < 12; i++) { rs.push_back(mkPeer("own-R" + std::to_string(i))); up(*rs.back()); if (answer(*rs.back(), *A, l, f)) sent++; }
+    CHECK(sent == 12 && waitUntil([&] { return responsesOf(*A, f).size() == 13; }, 20000), "12 more answers reach the creator while the hub is off");
+    pump(500); for (auto& r : rs) r->stop();
+    bus.store.clear(); size_t m2 = 0;
+    H->start(); up(*H);
+    CHECK(waitUntil([&] { auto r = responsesOf(*H, f); if (r.size() != 13) return false; for (auto& x : r) if (!x.value("confirmed", false)) return false; return true; }, 40000), "the hub gets all 13, confirmed (" + std::to_string(responsesOf(*H, f).size()) + ")");
+    pump(8000);
+    CHECK(ownFrames(m2).size() <= 12, "...in few messages (" + std::to_string(ownFrames(m2).size()) + ")");
+
+    // the form closes while an owner is away: an answer sent in time still counts for it
+    std::string fc = A->call(A->core->createForm(json({{"title", "Closing"}, {"questions", q}}).dump())).value("formId", "");
+    const std::string lc2 = link(*A, fc);
+    share(*A, *H, fc); pump(6000);
+    bus.tsNs = 0;                                  // no network time: the case judged by first-seen
+    H->stop();
+    CHECK(answer(*B, *A, lc2, fc) && waitUntil([&] { return responsesOf(*A, fc).size() == 1; }, 15000), "an answer reaches the creator before the close");
+    pump(1500);
+    CHECK(A->call(A->core->closeForm(fc)).value("ok", false), "the creator closes the form");
+    CHECK(responsesOf(*A, fc).size() == 1, "the answer counts for the creator");
+    A->call(A->core->confirmAll(fc)); waitUntil([&] { return formOf(*B, fc).value("myConfirmed", false); }, 8000);
+    B->stop(); bus.store.clear();
+    H->start(); up(*H);
+    CHECK(waitUntil([&] { return formOf(*H, fc).value("status", "") == "closed" && responsesOf(*H, fc).size() == 1; }, 30000),
+          "the owner that was away counts it too, although it only arrives after the close (" + std::to_string(responsesOf(*H, fc).size()) + ", " + formOf(*H, fc).value("status", "?") + ")");
+
+    // strangers: replayed frames and junk on the private topic
+    const std::string topic = A->core->m_own[f].topic;
+    pump(9000);   // the last scenario's follow-up is out
+    auto old = ownFrames();
+    size_t m3 = bus.store.size(); const long bad = A->core->m_rxBad;
+    for (const auto& r : old) bus.deliver(nullptr, topic, r, false);
+    const size_t afterInject = bus.store.size();
+    pump(10000);
+    { std::string what; for (const auto& x : ownFrames(afterInject)) { const std::string fr = whisperbox::b64decode(x); for (auto& kv : A->core->m_own) if (fr.compare(4, 8, kv.second.tag) == 0) try {
+          auto pt = whisperbox::aeadOpen(kv.second.key, whisperbox::strBytes(fr.substr(12, 12)), whisperbox::strBytes(fr.substr(24)), whisperbox::strBytes(fr.substr(0, 12)));
+          what += (kv.first == f ? " f:" : " fc:") + std::string(pt.begin(), pt.end()).substr(0, 160); } catch (...) {} }
+      CHECK(ownFrames(afterInject).empty(), "replayed frames draw no answer (" + std::to_string(old.size()) + " replayed, " + std::to_string(ownFrames(afterInject).size()) + " drawn)" + what); } (void)m3;
+    std::string junk = std::string("WBO1") + A->core->m_own[f].tag + std::string(60, 'x');
+    bus.deliver(nullptr, topic, whisperbox::b64encode(junk), false); pump(300);
+    CHECK(A->core->m_rxBad > bad, "a forged frame is refused and counted");
+
+    // leaving: no topic, no sync
+    CHECK(H->call(H->core->leaveCoOwner(f)).value("ok", false), "the hub leaves"); pump(6500);
+    CHECK(!H->core->m_own.count(f), "an owner that left no longer syncs the form");
+    H->stop(); A->stop();
+
+    // Delivery's own Store backfill (source "history"): old messages, not live ones
+    {
+        auto D = mkDirectPeer("own-direct"); auto R = mkPeer("own-hist"); up(*D); up(*R);
+        std::string g = D->call(D->core->createForm(json({{"title", "History"}, {"questions", q}}).dump())).value("formId", "");
+        const std::string lg = link(*D, g); pump(1500);
+        R->call(R->core->importForm(lg));
+        CHECK(waitUntil([&] { return foldOf(*R)["forms"].contains(g); }, 15000), "the respondent has the form");
+        D->node->online = false; bus.storeDown = true;
+        CHECK(R->call(R->core->submitResponse(g, json::array({{{"questionId", "q1"}, {"value", true}}}).dump())).value("ok", false), "an answer is sent while the direct node is cut off");
+        pump(1500);
+        std::string raw, tp; for (auto& m : bus.store) if (m.topic.rfind("/whisperbox/2/form-", 0) == 0 && whisperbox::b64decode(m.raw).find("response.submit") != std::string::npos) { raw = m.raw; tp = m.topic; }
+        json ans; { std::lock_guard<std::recursive_mutex> lk(R->core->m_mtx); for (auto& e : R->core->m_log) if (e.value("type", "") == "response.submit") ans = e; }
+        const long long sentAt = ans["hlc"].value("wall", 0LL) + 60000;   // plausible for its HLC, and possibly > 5 min ago
+        auto hist = [&](const std::string& text) { json bytes = json::array(); for (unsigned char c : FakeBus::b64(text)) bytes.push_back((int)c);
+            D->node->fireRaw("messageReceived", json::array({"0xhist", tp, bytes, "history", (double)(sentAt * 1000000LL)})); };
+        D->node->online = true;
+        hist(raw);
+        CHECK(waitUntil([&] { auto r = responsesOf(*D, g); return r.size() == 1 && r[0].value("timeVerified", false) && r[0]["receivedAt"] == sentAt; }, 5000), "a backfilled answer keeps its network time");
+        CHECK(D->core->m_netLive.empty(), "...as a Store's word, not a live one");
+        const long tx = D->node->tx; D->core->m_askAnsweredMs.clear(); D->core->m_askSends.clear();
+        hist(whisperbox::b64encode(json({{"v", 2}, {"type", "ASK"}, {"bucket", tp.substr(19, 1)}}).dump())); pump(2500);
+        CHECK(D->node->tx == tx, "an old ASK in the backfill is not answered");
+        bus.storeDown = false;
+    }
+    unsetenv("WHISPERBOX_MINUTE_MS"); bus.store.clear();
+}
+
 int main(int argc, char** argv) {
     setenv("WHISPERBOX_RECEIPT_DELAY_MS", "0", 0);   // receipts at once in tests (production: 1-5 min, ADR 0027 D)
     // Print a backtrace on an uncaught exception (diagnoses crashes that hide under gdb).
@@ -194,6 +330,9 @@ int main(int argc, char** argv) {
     // ADR 0024 section that tests it
     setenv("WHISPERBOX_MSGS_PER_EPOCH", "1000000", 1);
     std::printf("data: %s\n", g_base.c_str());
+    // WB_ONLY=own runs just this section
+    const char* only = std::getenv("WB_ONLY");
+    if (only && std::string(only) == "own") { ownerSync(); std::printf("\n%d/%d checks passed\n", checks - failures, checks); return failures ? 1 : 0; }
 
     std::printf("boot:\n");
     auto A = mkPeer("A"), B = mkPeer("B"), C = mkPeer("C");
@@ -2319,6 +2458,7 @@ int main(int argc, char** argv) {
         unsetenv("WHISPERBOX_MINUTE_MS");
     }
 
+    ownerSync();
     std::printf("\n%d/%d checks passed\n", checks - failures, checks);
     if (!failures) std::system(("rm -rf '" + g_base + "'").c_str());
     std::printf(failures ? "E2E FAILED\n" : "E2E GREEN\n");

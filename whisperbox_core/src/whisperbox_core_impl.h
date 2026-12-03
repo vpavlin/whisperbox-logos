@@ -444,4 +444,24 @@ private:
     bool m_outboxDirty = false;                                               // rcpt_outbox.json to save (R8-5)
     std::map<std::string, long long> m_askNextMs;                             // next ASK per form (jittered)
     std::deque<long long> m_askSends;                                         // ASK-driven publishes, last 10 min (R10-1)
+    // ── 1.3.0 (appended last: layout rule above) ──
+    bool m_rxHistory = false, m_histIngest = false;                            // Delivery's own Store backfill (source "history")
+    double m_histTokens = 0; int64_t m_histRefillMs = 0;
+    // owner sync (ADR 0032)
+    struct OwnForm { std::string pub, tag, topic; whisperbox::Bytes key; long long hiAt = 0; int rounds = 0; };
+    struct OwnWait { std::string fid, from; whisperbox::json msg; long long due = 0; };
+    std::map<std::string, OwnForm> m_own;                                      // form id -> its owners' topic and key
+    std::map<std::string, OwnWait> m_ownWait;                                  // form|device that asked -> our answer, after a random delay
+    std::string m_ownKeyGen;
+    std::set<std::string> m_ownNonces; std::deque<std::string> m_ownNonceQ;
+    bool m_ownIngest = false; long long m_ownSeenMs = 0;
+    long m_ownTx = 0, m_ownRx = 0, m_ownNew = 0, m_ownDropped = 0;
+    void refreshOwners();
+    long long ownJitter(int a, int b);
+    void ownSyncSoon();
+    void ownSend(const std::string& fid, whisperbox::json msg);
+    void ownIndex(const std::string& fid, whisperbox::rbsr::Index& x, std::map<std::string, size_t>& pos);
+    void ownRespond(const std::string& fid, const std::string& to, const whisperbox::json& msgs);
+    void ownFrame(const std::string& raw, bool live);
+    void ownSchedule();
 };

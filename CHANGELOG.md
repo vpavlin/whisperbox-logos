@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.0 desktop core (unreleased, branch feat/owner-sync): owners sync, catch-up fixed
+
+- **Owners of a form sync with each other** (ADR 0032): a creator, co-owners and a headless hub agree on answers,
+  receipts and form changes when one of them connects, over a private sealed topic. Before, an answer that only the hub
+  had confirmed could be missing on a laptop that was off for long. Forms without co-owners send nothing extra.
+- **Catch-up from Store works again.** 1.2.0 still asked Store servers by their IDs from before the logos.test key
+  rotation, so every such query failed (live messages, and Delivery's own catch-up, worked).
+- Messages that Delivery fetches late keep their network time and are no longer treated as live.
+- Not on the phone yet.
+
+## 1.2.0 desktop core (2026-12-01): Delivery 0.4
+
+- Runs on delivery_module 0.4.0, which reaches the logos.test fleet after its key rotation of 2026-11-27.
+- Known bug: see "Catch-up from Store" in 1.3.0.
+
 
 ## Studio 1.1.7 (2026-11-24): app intents
 
