@@ -285,6 +285,28 @@ static void ownerSync() {
     // leaving: no topic, no sync
     CHECK(H->call(H->core->leaveCoOwner(f)).value("ok", false), "the hub leaves"); pump(6500);
     CHECK(!H->core->m_own.count(f), "an owner that left no longer syncs the form");
+    // the Arcade's case: only the hub is up, Store has forgotten the form, and someone new opens its link
+    {
+        std::string fa = A->call(A->core->createForm(json({{"title", "Only the hub"}, {"questions", q}}).dump())).value("formId", "");
+        const std::string la = link(*A, fa);
+        share(*A, *H, fa);
+        CHECK(H->call(H->core->setAutoReceipts(fa, "true")).value("ok", false), "automatic receipts on for it");
+        const std::string file = H->call(H->core->exportForm(fa)).value("file", "");
+        CHECK(!file.empty(), "a co-owner can export the form file");
+        pump(3000); A->stop(); H->core->m_askAnsweredMs.clear(); H->core->m_askSends.clear(); bus.store.clear();
+        auto N = mkPeer("own-new"); up(*N);
+        N->call(N->core->importForm(la));
+        CHECK(waitUntil([&] { return foldOf(*N)["forms"].contains(fa) && !foldOf(*N)["forms"][fa]["questions"].empty(); }, 12000), "link only: the hub serves the form while its creator is off");
+        CHECK(N->call(N->core->submitResponse(fa, json::array({{{"questionId", "q1"}, {"value", true}}}).dump())).value("ok", false) && waitUntil([&] { return formOf(*N, fa).value("myConfirmed", false); }, 15000), "...and the answer gets the hub's receipt");
+        H->stop(); bus.store.clear();
+        auto M = mkPeer("own-file"); up(*M);
+        CHECK(M->call(M->core->importFormFile(file)).value("ok", false) && foldOf(*M)["forms"].contains(fa), "form file: it opens at once with nobody online");
+        H->start(); up(*H); pump(1500); bus.store.clear(); H->core->m_askAnsweredMs.clear(); H->core->m_askSends.clear();
+        CHECK(M->call(M->core->submitResponse(fa, json::array({{{"questionId", "q1"}, {"value", true}}}).dump())).value("ok", false) && waitUntil([&] { return responsesOf(*H, fa).size() == 2; }, 15000), "file: the hub gets the answer");
+        // known gap (ADR 0023): the hub's receipt doesn't count here until the creator's co-owner grant arrives
+        pump(6000); CHECK(!formOf(*M, fa).value("myConfirmed", false), "file: KNOWN GAP, the hub's receipt doesn't count without the grant");
+        N->stop(); M->stop();
+    }
     H->stop(); A->stop();
 
     // Delivery's own Store backfill (source "history"): old messages, not live ones

@@ -38,3 +38,11 @@ a provider when none is installed.
 
 Answers as files (outside Basecamp, no Logos node) and a JS embed kit for non-Basecamp apps: the same
 file format would carry them; build when someone needs them.
+
+## Known gap (2026-12-03): a form file doesn't name the co-owners
+
+The file carries the creator's publish and updates, not the co-owner grants. If only a co-owner (a headless hub) is online, the answer
+reaches it, but the respondent doesn't accept its receipt, shows the answer as unconfirmed and keeps re-sending it, until a copy of the
+grant arrives (the creator's re-publish, Store). Opening by link doesn't have the gap: the hub serves the form with its grants. Until it
+is fixed, **ship the link when a hub takes the answers**. Adding the grants to the file isn't a free fix: versions up to 1.3.0 refuse a
+file with any other event type.
