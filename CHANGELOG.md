@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 desktop core (unreleased, branch feat/owner-sync): owners sync, catch-up fixed
+## 1.3.0 desktop core (2026-12-03): owners sync, catch-up fixed
 
 - **Owners of a form sync with each other** (ADR 0032): a creator, co-owners and a headless hub agree on answers,
   receipts and form changes when one of them connects, over a private sealed topic. Before, an answer that only the hub
