@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2 desktop core, 1.1.8 respond (2026-12-03)
+
+- The same code as core 1.3.1 and respond 1.1.7, under new version numbers: from here on packages are signed by the publisher, and an
+  already published version can't be signed afterwards.
+
 ## 1.3.1 desktop core, 1.1.7 respond (2026-12-03, LAN repo)
 
 - **A form opened from a file accepts a co-owner's receipt** with the creator off: exported files carry the co-owner grants (ADR 0023).
