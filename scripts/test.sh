@@ -68,7 +68,8 @@ fi
 
 echo "== mobile type check (App.tsx and src/: the release bundle fails on what this catches)"
 if [ -d "$ROOT/mobile/node_modules" ]; then
-  ( cd "$ROOT/mobile" && npx tsc --noEmit -p . ) && echo "TYPECHECK GREEN"
+  ( cd "$ROOT/mobile" && npx tsc --noEmit -p . )   # not `( … ) && echo`: set -e ignores a failure there
+  echo "TYPECHECK GREEN"
 else
   echo "SKIPPED (needs mobile/node_modules)"
 fi
