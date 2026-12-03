@@ -282,7 +282,7 @@ Item {
                                text: root.justSent ? root.justSent.thankYou : "" }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; visible: !!(root.justSent && !root.justSent.edited); font.pixelSize: 14; textFormat: Text.PlainText
                                color: root.justReceived ? P.wbSuccess : P.wbWarning
-                               text: root.justReceived ? "The creator has received it." : "Waiting for the creator's receipt. It is sent again until it arrives; nothing more to do." }
+                               text: root.justReceived ? "The creator has received it." : "Waiting for the creator's receipt. WhisperBox re-sends your answer for up to two weeks, until it arrives." }
                     }
                 }
                 Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: P.wbTextSec; font.pixelSize: 14; textFormat: Text.PlainText

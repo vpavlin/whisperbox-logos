@@ -197,7 +197,7 @@ ColumnLayout {
             Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 14; color: fr.receivedN >= fr.sentN ? fr.wbSuccess : fr.wbWarning
                 text: fr.receivedN >= fr.sentN ? (fr.sentN > 1 ? "The creator has received all of them." : "The creator has received it.")
                     : fr.receivedN > 0 ? fr.receivedN + " of " + fr.sentN + " received. Waiting for the creator to receive the rest."
-                    : "Waiting for the creator's receipt. It is sent again until it arrives; nothing more to do." }
+                    : "Waiting for the creator's receipt. WhisperBox re-sends your answer for up to two weeks, until it arrives." }
             WbButton { visible: fr.multi; label: "Send another answer"; onClicked: fr.sendAnother() }
         }
     }
