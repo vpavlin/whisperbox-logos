@@ -333,6 +333,7 @@ int main(int argc, char** argv) {
     // WB_ONLY=own runs just this section
     const char* only = std::getenv("WB_ONLY");
     if (only && std::string(only) == "own") { ownerSync(); std::printf("\n%d/%d checks passed\n", checks - failures, checks); return failures ? 1 : 0; }
+    ownerSync();   // first: it counts messages, so no other section's nodes may be up
 
     std::printf("boot:\n");
     auto A = mkPeer("A"), B = mkPeer("B"), C = mkPeer("C");
@@ -2458,7 +2459,6 @@ int main(int argc, char** argv) {
         unsetenv("WHISPERBOX_MINUTE_MS");
     }
 
-    ownerSync();
     std::printf("\n%d/%d checks passed\n", checks - failures, checks);
     if (!failures) std::system(("rm -rf '" + g_base + "'").c_str());
     std::printf(failures ? "E2E FAILED\n" : "E2E GREEN\n");
