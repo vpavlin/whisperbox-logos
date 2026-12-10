@@ -156,6 +156,15 @@ section > .sub { color: var(--ink-2); max-width: 62ch; margin: 0 0 28px; }
 .steps li::before { content: counter(s); font: 400 2rem/1 var(--display); color: var(--seal); display: block; margin-bottom: 10px; }
 .steps h3 { font: 700 1.05rem/1.3 var(--body); margin-bottom: 6px; }
 .steps p { margin: 0; color: var(--ink-2); }
+.features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+@media (max-width: 980px) { .features { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .features { grid-template-columns: minmax(0, 1fr); } }
+.features article { background: var(--desk); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; min-width: 0; }
+.features h3 { font: 700 1.05rem/1.3 var(--body); margin-bottom: 8px; }
+.features p { margin: 0; color: var(--ink-2); }
+.features article { border-top: 3px solid var(--seal); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chips span { font: 500 0.72rem/1.3 var(--mono); padding: 4px 8px; border-radius: 999px; background: var(--desk-2); color: var(--ink-2); }
 
 .ledger { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--desk); }
 table { width: 100%; border-collapse: collapse; min-width: 560px; }
@@ -202,6 +211,7 @@ footer p { margin: 0; max-width: 70ch; }
     </a>
     <nav aria-label="Sections">
       <a href="#how">How it works</a>
+      <a href="#features">Features</a>
       <a href="#privacy">What's public</a>
       <a href="#get">Get it</a>
       <a href="https://github.com/vpavlin/whisperbox-logos">Source</a>
@@ -322,7 +332,65 @@ footer p { margin: 0; max-width: 70ch; }
         <p>Your device opens the answers and sends each respondent a receipt: their app shows "✓ Received". Only that respondent can recognise the receipt; nobody else can tell which form or which answer it confirms. Read the answers as a summary, a table or one by one, mark the ones you've dealt with as processed, and export a CSV.</p>
       </li>
     </ol>
-    <p class="sub">Also in the box: anonymous forms (even you don't learn who answered), members-only forms, one answer per person or several, co-owners who read the answers too and keep each other in sync, quizzes with privately sent scores, private replies, answer edits for a set window, response caps, closing dates, drafts and scheduled publishing. Forms can be exported as a file and carried inside another app, and other Basecamp apps can open a WhisperBox form for their users or create one. A passphrase can lock your key and your answers on disk. On Android, your form keys can live on a Status Keycard.</p>
+
+  </section>
+
+  <section id="features">
+    <span class="label">What's in the box</span>
+    <h2>Everything a form needs. Nothing a server keeps.</h2>
+    <p class="sub">The everyday things you'd expect from a forms tool, built so the answers stay between you and the people who send them.</p>
+    <div class="features">
+      <article>
+        <h3>Start from a template</h3>
+        <p>Pick a ready form and adjust it, or build your own from twelve question types, with an "Other" choice, shuffled options, and a thank-you note of your own.</p>
+        <div class="chips"><span>Event RSVP</span><span>Feedback</span><span>Quick poll</span><span>Sign-up sheet</span><span>NPS</span></div>
+      </article>
+      <article>
+        <h3>Twelve question types</h3>
+        <p>From a one-line answer to a 0-10 score.</p>
+        <div class="chips"><span>Short text</span><span>Paragraph</span><span>Single choice</span><span>Multiple choice</span><span>Dropdown</span><span>Scale / stars</span><span>Yes / No</span><span>Number</span><span>Date</span><span>Time</span><span>Email</span><span>Link</span></div>
+      </article>
+      <article>
+        <h3>Read answers your way</h3>
+        <p>A summary per question, a table, or one answer at a time. Copy any answer or link with one click, mark answers as processed and find them again in the archive, and export everything as CSV.</p>
+      </article>
+      <article>
+        <h3>Co-owners</h3>
+        <p>Add people who read, confirm and reply to answers with you, or an always-on hub that does it while you're away. Owners keep each other in sync, so nobody misses an answer.</p>
+      </article>
+      <article>
+        <h3>"Received", for sure</h3>
+        <p>Respondents see their answer go from "sent" to "✓ Received" when your receipt arrives. Their app keeps re-sending until then, so nothing gets lost while you're offline.</p>
+      </article>
+      <article>
+        <h3>Anonymous or members-only</h3>
+        <p>Anonymous forms don't tell even you who answered. Members-only forms take answers only from the addresses you list. Every answer is signed, so nobody can answer in someone else's name.</p>
+      </article>
+      <article>
+        <h3>Quizzes and private replies</h3>
+        <p>Mark the right answers and send each respondent their score privately, or reply to one answer only that person can read.</p>
+      </article>
+      <article>
+        <h3>You set the rules</h3>
+        <p>One answer per person, several, or no limit. Cap the total, set a closing date, close and reopen, let people edit their answer for a while, keep drafts and schedule when a form goes live.</p>
+      </article>
+      <article>
+        <h3>Works with other apps</h3>
+        <p>Other Basecamp apps can open a WhisperBox form for their users, create one, or read a summary, like a feedback button in your own app. Forms can also travel as a file.</p>
+      </article>
+      <article>
+        <h3>Your keys stay yours</h3>
+        <p>No account, no sign-up. Lock your key and your answers on disk with a passphrase; on Android, form keys can live on a Status Keycard.</p>
+      </article>
+      <article>
+        <h3>Desktop, phone, or headless</h3>
+        <p>Make forms in Basecamp on Linux or macOS, answer on Android with a QR code, or run the same core as a bot on a server. A form made on one is answered on the others.</p>
+      </article>
+      <article>
+        <h3>No server to trust</h3>
+        <p>Answers are sealed on the respondent's device and travel over Logos Delivery. There's no company database to breach, subpoena or sell, and nobody to ask for an account.</p>
+      </article>
+    </div>
   </section>
 
   <section id="privacy">
