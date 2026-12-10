@@ -112,6 +112,7 @@ textarea {
 .blob {
   font: 400 0.72rem/1.75 var(--mono); word-break: break-all; color: var(--ink-3);
   background: var(--desk-2); border-radius: 9px; padding: 12px 14px;
+  max-height: 15.5em; overflow-y: auto;
 }
 .blob .v { color: var(--ink); }
 .blob .k { color: var(--seal); }
@@ -246,14 +247,14 @@ footer p { margin: 0; max-width: 70ch; }
         <span>2. One thing we should change</span>
         <textarea id="q2" name="q2">Fewer slides, longer walks.</textarea>
       </label>
-      <p class="note">Type here. The answer is re-sealed on every keystroke with a fresh one-time key, which is why the whole blob changes at once.</p>
+      <p class="note">Type here. The answer is re-sealed on every keystroke with a fresh one-time key, which is why the whole blob changes at once. It is also padded to a fixed size, so a long answer and a short one look the same.</p>
     </form>
 
     <div class="views">
       <article class="view" aria-live="polite">
         <header>
           <h3>What the network sees</h3>
-          <span class="label" id="size">309 bytes</span>
+          <span class="label" id="size">1,086 bytes</span>
         </header>
         <div class="blob" id="blob"><span class="v">01</span><span class="k">02ea54694b1e522fff67763b7ecc8fb182df867b18f7da14b1d6189ba28b8f2f2e</span><span class="n">96393302f1141714f205b918</span><span class="c">20b52be58fb942f1695076611ba38f774dd3d81631a82641780586cc260ee83e6a8e49e9ca10ef61f5b5211398599a5b8021e8e792aa85493a35e2cb5e73b269e8da87193a440bcd3e69e27aff128413aeb6829de683af6724ad65c574fe4529f66ed0a1c17ccf9ee5c26867636bda2137d018605043ea28326ad974d8821a3325c583124b18a6d26cdf5c24c8dbb4aefcede09ec52056f47f15e6e66081448733a61da9b5ad7772291f47968541a79c98dbdc2e144161fbbe4931680aaacaeb38591ae2efb01f143c788f9f9174c82b3ccac6e279e00704040dd0cdddfe51eaa82e43ee598c414c18564b8bdd64f8a7ed6cbfa783ee0e</span><span class="t">9febb13fa1b6dba866a3f79f119c227c</span></div>
         <div class="legend">
@@ -263,7 +264,7 @@ footer p { margin: 0; max-width: 70ch; }
           <span class="c"><i></i>ciphertext</span>
           <span class="t"><i></i>tag 16 B</span>
         </div>
-        <p class="note">Every peer that relays or stores this response sees exactly this, on the topic <code>/whisperbox/1/all/proto</code>. The respondent's address is inside the ciphertext too.</p>
+        <p class="note">Every peer that relays or stores this answer sees exactly this, on one of 16 shared topics (<code>/whisperbox/2/form-<i>b</i>/proto</code>) that many forms share. The respondent's address, their signature and which form it answers are all inside the ciphertext. Answers are padded to 1, 4, 16 or 36 KiB, so the size doesn't give the form away either.</p>
       </article>
 
       <article class="view">
@@ -298,53 +299,54 @@ footer p { margin: 0; max-width: 70ch; }
 
   <section id="how">
     <h2>How it works</h2>
-    <p class="sub">Three messages on one shared topic, synced peer to peer over Logos Messaging. Every device keeps its own copy of the log, so late joiners catch up from whoever is online.</p>
+    <p class="sub">Two parties, no server. Messages travel over Logos Delivery, and the network's store nodes keep them for a while, so the creator and the respondents don't have to be online at the same time. A device keeps only its own forms and answers.</p>
     <ol class="steps">
       <li>
         <h3>You publish a form</h3>
-        <p>The title, questions and your public key go out signed with your identity. Anyone with the link can load it; only you can change it.</p>
+        <p>The title, questions and the form's own public key go out signed with your identity. Share the link or QR code: anyone with it can load the form, only you can change it. Your app re-publishes it now and then, so people who open the link later still find it.</p>
       </li>
       <li>
         <h3>Respondents seal their answers</h3>
-        <p>Their app encrypts the whole response, including who sent it, to your key before it leaves the device. Each identity answers once.</p>
+        <p>Their app signs the answer, then seals all of it, including who sent it, to the form's key before it leaves the device. It keeps re-sending until your receipt arrives, so an answer isn't lost while you're offline.</p>
       </li>
       <li>
         <h3>You open, confirm, export</h3>
-        <p>Your device decrypts the pool, sends each respondent a receipt, and exports a CSV. The receipt carries a random id: the respondent recognises it, nobody else on the network can tell whose answer it confirms.</p>
+        <p>Your device opens the answers and sends each respondent a receipt: their app shows "✓ Received". Only that respondent can recognise the receipt; nobody else can tell which form or which answer it confirms. Read the answers as a summary, a table or one by one, mark the ones you've dealt with as processed, and export a CSV.</p>
       </li>
     </ol>
-    <p class="sub">Also in the box: anonymous forms (even you don't learn who answered), members-only forms, co-owners who can read the answers too, quizzes with privately sent scores, private replies, answer edits for a set window, response caps, closing dates, drafts and scheduled publishing. On Android, your form keys can live on a Status Keycard.</p>
+    <p class="sub">Also in the box: anonymous forms (even you don't learn who answered), members-only forms, one answer per person or several, co-owners who read the answers too and keep each other in sync, quizzes with privately sent scores, private replies, answer edits for a set window, response caps, closing dates, drafts and scheduled publishing. Forms can be exported as a file and carried inside another app, and other Basecamp apps can open a WhisperBox form for their users or create one. A passphrase can lock your key and your answers on disk. On Android, your form keys can live on a Status Keycard.</p>
   </section>
 
   <section id="privacy">
     <span class="label">Who gets to gossip about what</span>
     <h2>What's public, what's sealed</h2>
-    <p class="sub">Forms aren't listed anywhere: people reach them by link or QR code. A form's definition travels in the clear, so anyone with the link, or anyone watching the topic, can read it. The contents of a response are sealed.</p>
+    <p class="sub">Forms aren't listed anywhere: people reach them by link or QR code. A form's definition travels in the clear, so anyone with the link, or anyone watching its topic, can read it. Answers are sealed, and the people who send them are the ones WhisperBox protects first.</p>
     <div class="ledger">
       <table>
         <thead><tr><th>Item</th><th>On the network</th><th>Who can read it</th></tr></thead>
         <tbody>
-          <tr><td>Form title and questions</td><td><span class="pill pub">public</span></td><td>Anyone on the topic</td></tr>
+          <tr><td>Form title and questions, the creator's address</td><td><span class="pill pub">public</span></td><td>Anyone on the topic</td></tr>
           <tr><td>Who may answer</td><td><span class="pill pub">public</span></td><td>Anyone; restricted forms list the allowed addresses</td></tr>
           <tr><td>The answers</td><td><span class="pill sealed">sealed</span></td><td>The form's creator and its co-owners</td></tr>
           <tr><td>Who answered</td><td><span class="pill sealed">sealed</span></td><td>The creator and co-owners; on an anonymous form, nobody</td></tr>
-          <tr><td>That a response was sent, and from which network node</td><td><span class="pill pub">visible</span></td><td>The network nodes that relay it (there's no mixnet in this path)</td></tr>
-          <tr><td>How long an answer is, and when it was sent</td><td><span class="pill pub">visible</span></td><td>Anyone on the topic (answers aren't padded)</td></tr>
-          <tr><td>Receipt</td><td><span class="pill pub">public</span></td><td>Anyone sees it was sent; only the respondent and the form's owners can match it to an answer</td></tr>
+          <tr><td>Which form an answer is for</td><td><span class="pill sealed">sealed</span></td><td>The creator and co-owners; others see only which of the 16 topics it went to</td></tr>
+          <tr><td>That an answer was sent, and from which network node</td><td><span class="pill pub">visible</span></td><td>The network nodes that relay it (there's no mixnet in this path)</td></tr>
+          <tr><td>When an answer was sent, and its size class</td><td><span class="pill pub">visible</span></td><td>Anyone on the topic (answers are padded to 1, 4, 16 or 36 KiB)</td></tr>
+          <tr><td>Receipt</td><td><span class="pill pub">visible</span></td><td>Anyone sees receipts go out, mixed with decoys; only the respondent and the form's owners can tell which answer one confirms</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="note"><strong>Limits today.</strong> On a form open to anyone, answers aren't tied to a verified person: someone determined can send several, or send one in another person's name, and an answer can claim an earlier time than it was sent, which a close date or a response cap trusts. Members-only forms check each answer's signature. A co-owner's access can't be taken back. There is no forward secrecy: whoever gets a form's key reads all of its answers.</p>
-    <p class="note">The network's store nodes keep sealed blobs so new devices can catch up. Without the form key they are useless; that's the trade for having no server. On your own computer, your key, your forms and your answers are stored unencrypted in a folder only your user account can read.</p>
+    <p class="note"><strong>Limits today.</strong> Every answer is signed, so nobody can answer in someone else's name. But identities are free: on a form open to anyone, a determined person can make several and answer once with each (a members-only form stops that). Close dates and caps go by the network's timestamp, which a modified node can still choose until the network turns on its rate limiting (RLN). A co-owner's access can't be taken back, and there is no forward secrecy: whoever gets a form's key reads all of its answers. There's no mixnet yet, so the network nodes that relay an answer can see which node sent it.</p>
+    <p class="note">The network's store nodes keep sealed blobs for a while so the other side can pick them up later. Without the form key they are useless; that's the trade for having no server. On your own computer, your key, your forms and your answers sit in a folder only your user account can read; set a passphrase and they are encrypted too.</p>
   </section>
 
   <section id="get">
     <h2>Get it</h2>
-    <p class="sub">WhisperBox runs inside Logos Basecamp 0.3 (Linux x64 and ARM64, macOS on Apple Silicon), on Android phones, or headless on any Linux box as an always-on hub. They all speak the same protocol, so a form made on one is answered on the others.</p>
+    <p class="sub">WhisperBox runs inside Logos Basecamp 0.3 (Linux x64 and ARM64, macOS on Apple Silicon), on Android phones, or headless on any Linux box as an always-on hub. They all speak the same protocol, so a form made on one is answered on the others. The current versions: Basecamp core 1.4.0, studio and respond 1.2.0; Android 1.1.6. See the <a href="https://github.com/vpavlin/whisperbox-logos/blob/main/CHANGELOG.md">changelog</a>.</p>
     <div class="get">
       <div>
         <h3>In Basecamp</h3>
-        <p>Settings → Package Repositories → add this URL, then install WhisperBox from the package manager. It brings its core and the shared transport (Loam, with the delivery module) with it.</p>
+        <p>Settings → Package Repositories → add this URL, then install from the package manager: <strong>WhisperBox - Encrypted Forms</strong> to make forms and read answers, or just <strong>WhisperBox - Answer a Form</strong> to answer them. Both bring the core with them; the network module comes from the Logos Official catalog.</p>
         <div class="copy">
           <code id="repo">https://apps.vpavlin.xyz/logos-repo.json</code>
           <button type="button" id="copy-repo">Copy</button>
@@ -352,7 +354,7 @@ footer p { margin: 0; max-width: 70ch; }
       </div>
       <div>
         <h3>On Android</h3>
-        <p>Install <strong>Loam</strong> (the one network node your Logos apps share) and <strong>WhisperBox</strong> from the F-Droid repository <code>https://apps.vpavlin.xyz/fdroid/repo</code>, open Loam once and approve WhisperBox. Scan a form's QR code or tap its link to answer; your key never leaves the phone.</p>
+        <p>Add the F-Droid repository <code>https://apps.vpavlin.xyz/fdroid/repo</code> ("Logos Apps") and install <strong>WhisperBox</strong>. Scan a form's QR code or tap its link to answer; your key never leaves the phone. If you also use <strong>Loam</strong>, the one network node your Logos apps can share, WhisperBox uses it once you approve it there; without Loam it runs its own node.</p>
       </div>
       <div>
         <h3>As a headless hub</h3>
@@ -367,7 +369,7 @@ wb getDecryptedResponses str:form-…</pre>
   </section>
 
   <footer>
-    <p><strong>Ssshhh.</strong> You didn't hear it from us. A rebuild of <a href="https://github.com/whisperbox-org/whisperbox">whisperbox-org/whisperbox</a> for the Logos stack, on <a href="https://github.com/vpavlin/loam-sync">loam-sync</a> and Logos Messaging. MIT or Apache-2.0.</p>
+    <p><strong>Ssshhh.</strong> You didn't hear it from us. A rebuild of <a href="https://github.com/whisperbox-org/whisperbox">whisperbox-org/whisperbox</a> for the Logos stack, on Logos Delivery. MIT or Apache-2.0.</p>
     <a href="https://github.com/vpavlin/whisperbox-logos">github.com/vpavlin/whisperbox-logos</a>
   </footer>
 </div>
@@ -406,19 +408,24 @@ function makeWb({ secp256k1, hkdf, sha256, chacha20poly1305 }) {
   return { hex, unhex, seal, open };
 }
 
+// Answers are padded to a size class like the app does (ADR 0030), so the length doesn't name the form.
+const SIZE_CLASSES = [1024, 4096, 16384, 36864];
 function response() {
   const picked = document.querySelector('input[name="q1"]:checked');
-  return JSON.stringify({
+  const body = {
     formId: "form-offsite", respondent: RESPONDENT, submittedAt: Date.now(),
     answers: [{ questionId: "q1", value: picked ? Number(picked.value) : null }, { questionId: "q2", value: $("q2").value }],
     confirmationId: receipt,
-  });
+  };
+  const len = new TextEncoder().encode(JSON.stringify(body)).length;
+  for (const cls of SIZE_CLASSES) if (len + 9 <= cls) { body.pad = "0".repeat(cls - len - 9); break; }
+  return JSON.stringify(body);
 }
 
 function renderBlob(b) {
   const h = wb.hex(b), tagAt = h.length - 32;
   $("blob").innerHTML = `<span class="v">${h.slice(0, 2)}</span><span class="k">${h.slice(2, 68)}</span><span class="n">${h.slice(68, 92)}</span><span class="c">${h.slice(92, tagAt)}</span><span class="t">${h.slice(tagAt)}</span>`;
-  $("size").textContent = b.length + " bytes";
+  $("size").textContent = b.length.toLocaleString("en-US") + " bytes";
   $("blob").classList.remove("fresh"); void $("blob").offsetWidth; $("blob").classList.add("fresh");
 }
 
