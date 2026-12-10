@@ -339,7 +339,7 @@ footer p { margin: 0; max-width: 70ch; }
           <tr><td>Which form an answer is for</td><td><span class="pill sealed">sealed</span></td><td>The creator and co-owners; others see only which of the 16 topics it went to</td></tr>
           <tr><td>That an answer was sent, and from which network node</td><td><span class="pill pub">visible</span></td><td>The network nodes that relay it (there's no mixnet in this path)</td></tr>
           <tr><td>When an answer was sent, and its size class</td><td><span class="pill pub">visible</span></td><td>Anyone on the topic (answers are padded to 1, 4, 16 or 36 KiB)</td></tr>
-          <tr><td>Receipt</td><td><span class="pill pub">visible</span></td><td>Anyone sees receipts go out, mixed with decoys; only the respondent and the form's owners can tell which answer one confirms</td></tr>
+          <tr><td>Receipt</td><td><span class="pill pub">visible</span></td><td>Anyone sees that receipts go out, in batches padded with decoys; they name no form, no answer and no sender, and only the respondent and the form's owners can tell which answer one confirms. Exception: a form set to show respondents the answer count sends named, signed receipts, so that form's count is public</td></tr>
         </tbody>
       </table>
     </div>
