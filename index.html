@@ -179,6 +179,7 @@ td:first-child { font-weight: 700; }
   padding: 10px 12px; color: var(--ink); overflow-x: auto; min-width: 0; margin: 0;
 }
 .copy code { flex: 1; white-space: nowrap; }
+.copy .go { display: inline-block; padding: 10px 16px; border-radius: 10px; background: var(--seal); color: var(--paper); font-weight: 700; text-decoration: none; }
 .copy button {
   font: 500 0.75rem/1 var(--mono); padding: 0 14px; border-radius: 9px; cursor: pointer;
   border: 1px solid var(--seal); background: var(--seal); color: var(--paper);
@@ -351,17 +352,10 @@ footer p { margin: 0; max-width: 70ch; }
     <h2>Get it</h2>
     <p class="sub">WhisperBox runs inside Logos Basecamp 0.3 (Linux x64 and ARM64, macOS on Apple Silicon), on Android phones, or headless on any Linux box as an always-on hub. They all speak the same protocol, so a form made on one is answered on the others. The current versions: Basecamp core 1.4.0, studio and respond 1.2.0; Android 1.1.6. See the <a href="https://github.com/vpavlin/whisperbox-logos/blob/main/CHANGELOG.md">changelog</a>.</p>
     <div class="get">
-      <div>
-        <h3>In Basecamp</h3>
-        <p>Settings → Package Repositories → add this URL, then install from the package manager: <strong>WhisperBox - Encrypted Forms</strong> to make forms and read answers, or just <strong>WhisperBox - Answer a Form</strong> to answer them. Both bring the core with them; the network module comes from the Logos Official catalog.</p>
-        <div class="copy">
-          <code id="repo">https://apps.vpavlin.xyz/logos-repo.json</code>
-          <button type="button" id="copy-repo">Copy</button>
-        </div>
-      </div>
-      <div>
-        <h3>On Android</h3>
-        <p>Add the F-Droid repository <code>https://apps.vpavlin.xyz/fdroid/repo</code> ("Logos Apps") and install <strong>WhisperBox</strong>. Scan a form's QR code or tap its link to answer; your key never leaves the phone. If you also use <strong>Loam</strong>, the one network node your Logos apps can share, WhisperBox uses it once you approve it there; without Loam it runs its own node.</p>
+      <div style="grid-column: span 2">
+        <h3>Basecamp, Backpack and Android</h3>
+        <p>Everything is at <a href="https://apps.vpavlin.xyz/"><strong>apps.vpavlin.xyz</strong></a>: how to set up Basecamp, Backpack and the Android repository, and WhisperBox next to the other Logos apps. In Basecamp, install <strong>WhisperBox - Encrypted Forms</strong> to make forms and read answers, or just <strong>WhisperBox - Answer a Form</strong> to answer them. On Android, install <strong>WhisperBox</strong>, then scan a form's QR code or tap its link; your key never leaves the phone.</p>
+        <div class="copy"><a class="go" href="https://apps.vpavlin.xyz/">Get WhisperBox at apps.vpavlin.xyz →</a></div>
       </div>
       <div>
         <h3>As a headless hub</h3>
@@ -487,12 +481,6 @@ for (const [id, other] of [["k-creator", false], ["k-other", true]]) {
 }
 $("form").addEventListener("input", reseal);
 $("form").addEventListener("submit", (e) => e.preventDefault());
-$("copy-repo").addEventListener("click", async () => {
-  const text = $("repo").textContent, btn = $("copy-repo");
-  try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
-  catch { const r = document.createRange(); r.selectNodeContents($("repo")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); btn.textContent = "Selected"; }
-  setTimeout(() => (btn.textContent = "Copy"), 1800);
-});
 
 try {
   const [{ secp256k1 }, { hkdf }, { sha256 }, { chacha20poly1305 }] = await Promise.all([
